@@ -10,19 +10,19 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_agent::{run_agent_loop, AgentLoopConfig, StubEcho};
 use mmm_dsl::{
-    parse_file, resolve, ContextValue, DslError, LlmRunner, CompiledDefinition, DefinitionKind,
-    FileLoader,
+    parse_file, resolve, ContextValue, DslError, LlmCompleteOptions, LlmRunner, CompiledDefinition,
+    DefinitionKind, FileLoader,
 };
 use mmm_runtime::{
     AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, PlanState, PlanStateStore,
     Tool,
 };
-use mmm_tools_llm::{LlmTool, ProviderType};
+use mmm_tools_llm::{LlmCallParams, LlmTool, ProviderType};
 use mmm_tools_shell::ShellTool;
 use mmm_workspace::{
     load_config, resolve_current_workspace, resolve_plan_path as ws_resolve_plan_path,
     list_plan_names as ws_list_plan_names, workspace_content_root, ListPlansError as WsListPlansError,
-    PlanResolutionError,
+    PlanResolutionError, WorkspaceConfig,
 };
 use tokio::sync::mpsc;
 use tokio::time::{timeout, Duration as TokioDuration};
@@ -139,7 +139,7 @@ pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResul
         tokio::spawn(run_agent_loop(agent_config));
     });
     let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
-        .with_llm_runner(build_llm_runner());
+        .with_llm_runner(build_llm_runner(content_root.as_deref()));
     let (_instance_id, handle) = plan_manager.start_plan(compiled, content_root);
     handle
         .send_cmd(PlanCmd::Start)
@@ -204,7 +204,7 @@ pub async fn run_orchestrator_loop(
     });
     let (heartbeat_tx, mut heartbeat_rx) = mpsc::channel::<(InstanceId, ())>(32);
     let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
-        .with_llm_runner(build_llm_runner())
+        .with_llm_runner(build_llm_runner(config.content_root.as_deref()))
         .with_state_store(state_store.clone())
         .with_heartbeat_tx(Some(heartbeat_tx));
 
@@ -398,8 +398,101 @@ fn load_plan(path: &Path) -> Result<Arc<CompiledDefinition>, String> {
     Ok(Arc::new(compiled))
 }
 
-/// LLM runner for plan-level llm.complete steps. Wraps LlmTool and builds from env/config.
-struct MmmLlmRunner;
+/// Resolved LLM config: provider name, API key, model, base URL, and call params.
+struct ResolvedLlmConfig {
+    provider_name: String,
+    api_key: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+    call_params: Option<LlmCallParams>,
+}
+
+/// Resolves provider, model, and params from workspace config + overrides (e.g. from step or agent tools.llm).
+/// Returns provider name (lowercase), api_key from env, model, base_url, call_params.
+fn resolve_llm_config(
+    workspace_config: Option<&WorkspaceConfig>,
+    provider_override: Option<&str>,
+    model_override: Option<&str>,
+    temperature_override: Option<f64>,
+    max_tokens_override: Option<u32>,
+) -> Result<ResolvedLlmConfig, String> {
+    let provider_name = provider_override
+        .map(|s| s.to_lowercase())
+        .or_else(|| {
+            workspace_config
+                .and_then(|c| c.llm.as_ref())
+                .and_then(|l| l.default_provider.as_ref())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "anthropic".to_string());
+
+    let (api_key, model, base_url, defaults) = if let Some(ref wc) = workspace_config {
+        if let Some(ref llm) = wc.llm {
+            if let Some(ref prov) = llm.providers.get(&provider_name) {
+                let api_key = prov
+                    .api_key_env
+                    .as_ref()
+                    .and_then(|env| std::env::var(env).ok());
+                let model = model_override
+                    .map(String::from)
+                    .or_else(|| prov.default_model.clone());
+                let base_url = prov.endpoint.clone();
+                let def = prov.defaults.clone();
+                (api_key, model, base_url, def)
+            } else if provider_name == "anthropic" && wc.llm_endpoint.is_some() {
+                let api_key = std::env::var("ANTHROPIC_API_KEY").ok();
+                let model = model_override.map(String::from);
+                let base_url = wc.llm_endpoint.clone();
+                (api_key, model, base_url, None)
+            } else {
+                let api_key = std::env::var(format!("{}_API_KEY", provider_name.to_uppercase())).ok();
+                (api_key, model_override.map(String::from), None, None)
+            }
+        } else if provider_name == "anthropic" {
+            let api_key = std::env::var("ANTHROPIC_API_KEY").ok();
+            let model = model_override.map(String::from);
+            let base_url = wc.llm_endpoint.clone();
+            (api_key, model, base_url, None)
+        } else {
+            let env_key = format!("{}_API_KEY", provider_name.to_uppercase());
+            let api_key = std::env::var(&env_key).ok();
+            (api_key, model_override.map(String::from), None, None)
+        }
+    } else {
+        let env_key = format!("{}_API_KEY", provider_name.to_uppercase());
+        let api_key = std::env::var(&env_key).ok();
+        (api_key, model_override.map(String::from), None, None)
+    };
+
+    let call_params = if temperature_override.is_some() || max_tokens_override.is_some() {
+        Some(LlmCallParams {
+            temperature: temperature_override.or_else(|| defaults.as_ref().and_then(|d| d.temperature)),
+            max_tokens: max_tokens_override.or_else(|| defaults.as_ref().and_then(|d| d.max_tokens)),
+            top_p: defaults.as_ref().and_then(|d| d.top_p),
+        })
+    } else if let Some(ref d) = defaults {
+        Some(LlmCallParams {
+            temperature: d.temperature,
+            max_tokens: d.max_tokens,
+            top_p: d.top_p,
+        })
+    } else {
+        None
+    };
+
+    Ok(ResolvedLlmConfig {
+        provider_name,
+        api_key,
+        model,
+        base_url,
+        call_params,
+    })
+}
+
+/// LLM runner for plan-level llm.complete steps. Uses workspace config + step options.
+struct MmmLlmRunner {
+    workspace_config: Option<WorkspaceConfig>,
+}
 
 #[async_trait]
 impl LlmRunner for MmmLlmRunner {
@@ -407,13 +500,27 @@ impl LlmRunner for MmmLlmRunner {
         &self,
         system: Option<&str>,
         user: &str,
+        options: Option<&LlmCompleteOptions>,
     ) -> Result<ContextValue, DslError> {
-        let tool = LlmTool::new(
-            ProviderType::Anthropic,
-            None,
-            None,
+        let provider = options.and_then(|o| o.provider.as_deref());
+        let model = options.and_then(|o| o.model.as_deref());
+        let temperature = options.and_then(|o| o.temperature);
+        let max_tokens = options.and_then(|o| o.max_tokens);
+        let resolved = resolve_llm_config(
+            self.workspace_config.as_ref(),
+            provider,
+            model,
+            temperature,
+            max_tokens,
+        )
+        .map_err(|e| DslError::Executor(format!("LLM config: {}", e)))?;
+        let tool = LlmTool::with_provider_name(
+            &resolved.provider_name,
+            resolved.api_key.clone(),
+            resolved.model.clone(),
             system.map(String::from),
-            None,
+            resolved.base_url.clone(),
+            resolved.call_params.clone(),
         )
         .map_err(|e| DslError::Executor(format!("LLM runner: {}", e)))?;
         let payload = tool
@@ -428,15 +535,42 @@ impl LlmRunner for MmmLlmRunner {
     }
 }
 
-fn build_llm_runner() -> Option<Arc<dyn LlmRunner>> {
-    let runner: Arc<dyn LlmRunner> = Arc::new(MmmLlmRunner);
+fn build_llm_runner(content_root: Option<&Path>) -> Option<Arc<dyn LlmRunner>> {
+    let workspace_config = content_root.and_then(load_config);
+    let runner: Arc<dyn LlmRunner> = Arc::new(MmmLlmRunner {
+        workspace_config: workspace_config.clone(),
+    });
+    let resolved = resolve_llm_config(
+        workspace_config.as_ref(),
+        None,
+        None,
+        None,
+        None,
+    );
+    if let Ok(r) = resolved {
+        if LlmTool::with_provider_name(
+            &r.provider_name,
+            r.api_key.clone(),
+            r.model.clone(),
+            None,
+            r.base_url.clone(),
+            r.call_params.clone(),
+        )
+        .is_ok()
+        {
+            return Some(runner);
+        }
+    }
     if LlmTool::new(
         ProviderType::Anthropic,
         None,
         None,
         None,
         None,
-    ).is_ok() {
+        None,
+    )
+    .is_ok()
+    {
         Some(runner)
     } else {
         tracing::debug!("LLM runner not available (no API key?)");
@@ -462,14 +596,50 @@ fn build_tools(
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(120));
 
-    for (name, _value) in tools_config {
+    let workspace_config = content_root.and_then(load_config);
+
+    for (name, value) in tools_config {
         match name.as_str() {
             "llm" => {
-                if let Ok(t) = LlmTool::new(
+                let map = value.as_mapping();
+                let provider = map
+                    .and_then(|m| m.get("provider"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let model = map
+                    .and_then(|m| m.get("model"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let temperature = map.and_then(|m| m.get("temperature")).and_then(|v| v.as_f64());
+                let max_tokens = map
+                    .and_then(|m| m.get("max_tokens"))
+                    .and_then(|v| v.as_u64().map(|n| n as u32));
+                let resolved = resolve_llm_config(
+                    workspace_config.as_ref(),
+                    provider.as_deref(),
+                    model.as_deref(),
+                    temperature,
+                    max_tokens,
+                );
+                if let Ok(r) = resolved {
+                    if let Ok(t) = LlmTool::with_provider_name(
+                        &r.provider_name,
+                        r.api_key.clone(),
+                        r.model.clone(),
+                        system_prompt.map(String::from),
+                        r.base_url.clone(),
+                        r.call_params.clone(),
+                    ) {
+                        tools.push(Arc::new(t));
+                    } else {
+                        tracing::warn!("LLM tool skipped (no API key for provider {:?}?)", r.provider_name);
+                    }
+                } else if let Ok(t) = LlmTool::new(
                     ProviderType::Anthropic,
                     None,
                     None,
                     system_prompt.map(String::from),
+                    None,
                     None,
                 ) {
                     tools.push(Arc::new(t));

@@ -8,11 +8,24 @@ use std::time::Duration;
 
 use mmm_runtime::ToolError;
 
+/// Per-call parameters for LLM completion (temperature, max_tokens, top_p).
+#[derive(Debug, Clone, Default)]
+pub struct LlmCallParams {
+    pub max_tokens: Option<u32>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+}
+
 /// LLM provider trait for async operations.
 #[async_trait::async_trait]
 pub trait LlmProvider: Send + Sync {
-    /// Generate a chat completion.
-    async fn chat(&self, system: &str, user: &str, max_tokens: Option<u32>) -> Result<String>;
+    /// Generate a chat completion. Params (temperature, max_tokens, top_p) override provider defaults when set.
+    async fn chat(
+        &self,
+        system: &str,
+        user: &str,
+        params: Option<&LlmCallParams>,
+    ) -> Result<String>;
 }
 
 /// Provider type enum.
@@ -68,17 +81,27 @@ impl OpenAIProvider {
 
 #[async_trait::async_trait]
 impl LlmProvider for OpenAIProvider {
-    async fn chat(&self, system: &str, user: &str, max_tokens: Option<u32>) -> Result<String> {
+    async fn chat(
+        &self,
+        system: &str,
+        user: &str,
+        params: Option<&LlmCallParams>,
+    ) -> Result<String> {
+        let max_tokens = params.and_then(|p| p.max_tokens).unwrap_or(2000);
+        let temperature = params.and_then(|p| p.temperature).unwrap_or(0.7);
         let messages = vec![
             json!({ "role": "system", "content": system }),
             json!({ "role": "user", "content": user }),
         ];
-        let request_body = json!({
+        let mut request_body = json!({
             "model": self.default_model,
             "messages": messages,
-            "temperature": 0.7,
-            "max_tokens": max_tokens.unwrap_or(2000),
+            "temperature": temperature,
+            "max_tokens": max_tokens,
         });
+        if let Some(p) = params.and_then(|x| x.top_p) {
+            request_body["top_p"] = serde_json::Value::from(p);
+        }
         let response = self
             .client
             .post("https://api.openai.com/v1/chat/completions")
@@ -146,13 +169,22 @@ impl AnthropicProvider {
 
 #[async_trait::async_trait]
 impl LlmProvider for AnthropicProvider {
-    async fn chat(&self, system: &str, user: &str, max_tokens: Option<u32>) -> Result<String> {
-        let request_body = json!({
+    async fn chat(
+        &self,
+        system: &str,
+        user: &str,
+        params: Option<&LlmCallParams>,
+    ) -> Result<String> {
+        let max_tokens = params.and_then(|p| p.max_tokens).unwrap_or(2000);
+        let mut request_body = json!({
             "model": self.default_model,
-            "max_tokens": max_tokens.unwrap_or(2000),
+            "max_tokens": max_tokens,
             "system": system,
             "messages": [{ "role": "user", "content": user }]
         });
+        if let Some(t) = params.and_then(|p| p.temperature) {
+            request_body["temperature"] = serde_json::Value::from(t);
+        }
         let url = format!("{}/v1/messages", self.base_url);
         let response = self
             .client
@@ -212,18 +244,29 @@ impl GeminiProvider {
 
 #[async_trait::async_trait]
 impl LlmProvider for GeminiProvider {
-    async fn chat(&self, system: &str, user: &str, max_tokens: Option<u32>) -> Result<String> {
+    async fn chat(
+        &self,
+        system: &str,
+        user: &str,
+        params: Option<&LlmCallParams>,
+    ) -> Result<String> {
+        let max_tokens = params.and_then(|p| p.max_tokens).unwrap_or(2000);
+        let temperature = params.and_then(|p| p.temperature).unwrap_or(0.7);
         let combined_text = if !system.is_empty() {
             format!("System: {}\n\nUser: {}", system, user)
         } else {
             user.to_string()
         };
+        let mut gen_config = json!({
+            "maxOutputTokens": max_tokens,
+            "temperature": temperature
+        });
+        if let Some(top_p) = params.and_then(|p| p.top_p) {
+            gen_config["top_p"] = serde_json::Value::from(top_p);
+        }
         let request_body = json!({
             "contents": [{ "parts": [{ "text": combined_text }] }],
-            "generationConfig": {
-                "maxOutputTokens": max_tokens.unwrap_or(2000),
-                "temperature": 0.7
-            }
+            "generationConfig": gen_config
         });
         let mut url = format!(
             "https://generativelanguage.googleapis.com/v1/models/{}:generateContent?key={}",
@@ -313,16 +356,27 @@ impl OllamaProvider {
 
 #[async_trait::async_trait]
 impl LlmProvider for OllamaProvider {
-    async fn chat(&self, system: &str, user: &str, max_tokens: Option<u32>) -> Result<String> {
+    async fn chat(
+        &self,
+        system: &str,
+        user: &str,
+        params: Option<&LlmCallParams>,
+    ) -> Result<String> {
+        let max_tokens = params.and_then(|p| p.max_tokens).unwrap_or(2000);
         let messages = vec![
             json!({ "role": "system", "content": system }),
             json!({ "role": "user", "content": user }),
         ];
+        let mut options = serde_json::Map::new();
+        options.insert("num_predict".to_string(), json!(max_tokens));
+        if let Some(t) = params.and_then(|p| p.temperature) {
+            options.insert("temperature".to_string(), json!(t));
+        }
         let request_body = json!({
             "model": self.default_model,
             "messages": messages,
             "stream": false,
-            "options": { "num_predict": max_tokens.unwrap_or(2000) }
+            "options": options
         });
         let url = format!("{}/api/chat", self.base_url);
         let response = self
@@ -388,25 +442,27 @@ pub fn create_provider(
 pub struct LlmTool {
     provider: Box<dyn LlmProvider>,
     system_prompt: String,
-    max_tokens: Option<u32>,
+    call_params: Option<LlmCallParams>,
 }
 
 impl LlmTool {
     /// Builds an LLM tool from provider type and optional config.
     ///
     /// API keys and model come from env (e.g. ANTHROPIC_API_KEY, ANTHROPIC_MODEL) when not provided.
+    /// Pass `call_params` for temperature, max_tokens, top_p overrides.
     pub fn new(
         provider_type: ProviderType,
         api_key: Option<String>,
         model: Option<String>,
         system_prompt: Option<String>,
         base_url_override: Option<String>,
+        call_params: Option<LlmCallParams>,
     ) -> Result<Self> {
         let provider = create_provider(provider_type, api_key, model, base_url_override)?;
         Ok(Self {
             provider,
             system_prompt: system_prompt.unwrap_or_default(),
-            max_tokens: None,
+            call_params,
         })
     }
 
@@ -417,6 +473,7 @@ impl LlmTool {
         model: Option<String>,
         system_prompt: Option<String>,
         base_url_override: Option<String>,
+        call_params: Option<LlmCallParams>,
     ) -> Result<Self> {
         Self::new(
             ProviderType::from_str(provider_name),
@@ -424,6 +481,7 @@ impl LlmTool {
             model,
             system_prompt,
             base_url_override,
+            call_params,
         )
     }
 }
@@ -432,7 +490,7 @@ impl LlmTool {
 impl mmm_runtime::Tool for LlmTool {
     async fn run(&self, input: &str) -> Result<String, ToolError> {
         self.provider
-            .chat(&self.system_prompt, input, self.max_tokens)
+            .chat(&self.system_prompt, input, self.call_params.as_ref())
             .await
             .map_err(|e| ToolError(e.to_string()))
     }

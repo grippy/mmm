@@ -16,15 +16,27 @@ use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
 use crate::script::ScriptEngine;
 
+/// Per-call options for llm.complete (provider, model, temperature, max_tokens).
+/// Read from step.with and passed to the runner.
+#[derive(Debug, Clone, Default)]
+pub struct LlmCompleteOptions {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u32>,
+}
+
 /// Runner for plan-level LLM completion (e.g. llm.complete step).
 /// Implemented by the runtime/mmm using tools-llm; dsl does not depend on tools-llm.
 #[async_trait]
 pub trait LlmRunner: Send + Sync {
-    /// Runs the LLM with optional system prompt and user prompt. Returns a context-friendly response (e.g. map with type, payload).
+    /// Runs the LLM with optional system prompt, user prompt, and per-call options (provider, model, etc.).
+    /// Returns a context-friendly response (e.g. map with type, payload).
     async fn complete(
         &self,
         system: Option<&str>,
         user: &str,
+        options: Option<&LlmCompleteOptions>,
     ) -> Result<ContextValue, DslError>;
 }
 
@@ -416,13 +428,40 @@ impl StepExecutor {
         let prompt = render_with_key(&self.ctx, with, "prompt")?
             .unwrap_or_else(|| String::new());
         let system = render_with_key(&self.ctx, with, "system").ok().flatten();
+        let options = StepExecutor::llm_options_from_with(&self.ctx, with)?;
         let response = runner
-            .complete(system.as_deref(), &prompt)
+            .complete(system.as_deref(), &prompt, options.as_ref())
             .await?;
         if let Some(ref rules) = step.validate {
             validate_llm_response(rules, &response, self.script_engine.as_ref())?;
         }
         Ok(response)
+    }
+
+    /// Builds LlmCompleteOptions from step.with (provider, model, temperature, max_tokens).
+    fn llm_options_from_with(
+        ctx: &StepContext,
+        with: &IndexMap<String, serde_yaml::Value>,
+    ) -> Result<Option<LlmCompleteOptions>, DslError> {
+        let provider = render_with_key(ctx, with, "provider").ok().flatten();
+        let model = render_with_key(ctx, with, "model").ok().flatten();
+        let temperature = render_with_key(ctx, with, "temperature")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<f64>().ok());
+        let max_tokens = render_with_key(ctx, with, "max_tokens")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<u32>().ok());
+        if provider.is_none() && model.is_none() && temperature.is_none() && max_tokens.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(LlmCompleteOptions {
+            provider,
+            model,
+            temperature,
+            max_tokens,
+        }))
     }
 
     async fn exec_script(&self, step: &ScriptRunStep) -> Result<ContextValue, DslError> {

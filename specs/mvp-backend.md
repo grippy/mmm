@@ -336,7 +336,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section P: Multi-LLM providers and config
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Support multiple LLM providers (Anthropic, Google, OpenAI, Ollama) via workspace config and per-call options; pass provider, model, and params (temperature, max_tokens, etc.) when invoking LLM from agent loop and from plan-level llm.complete.
 
@@ -428,6 +428,6 @@ Backend work that remains after the sectioned build (O through R) is complete. R
 | M | DONE | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
 | N | DONE | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |
 | O | DONE | Orchestrator state store + recovery + heartbeats | runtime, workspace | Restart recovers plans; heartbeats |
-| P | TODO | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
+| P | DONE | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
 | Q | TODO | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
 | R | TODO | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |

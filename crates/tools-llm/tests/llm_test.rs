@@ -24,6 +24,7 @@ async fn anthropic_mock_returns_parsed_content() {
         Some("claude-3-5-sonnet".to_string()),
         Some("You are helpful.".to_string()),
         Some(base),
+        None,
     )
     .expect("create LlmTool");
 

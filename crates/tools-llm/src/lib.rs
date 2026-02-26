@@ -3,6 +3,6 @@
 mod llm;
 
 pub use llm::{
-    create_provider, AnthropicProvider, GeminiProvider, LlmProvider, LlmTool, OllamaProvider,
-    OpenAIProvider, ProviderType,
+    create_provider, AnthropicProvider, GeminiProvider, LlmCallParams, LlmProvider, LlmTool,
+    OllamaProvider, OpenAIProvider, ProviderType,
 };

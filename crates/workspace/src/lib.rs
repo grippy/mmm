@@ -1,6 +1,7 @@
 //! Workspace: global ~/.mmm, current workspace, config loading.
 //! See specs/architecture.md (Workspace section).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -8,13 +9,62 @@ use serde::{Deserialize, Serialize};
 const WORKSPACE_MARKER: &str = ".mmm";
 const CONFIG_FILE: &str = "config/workspace.yaml";
 
+/// LLM call defaults (temperature, max_tokens, top_p) for a provider or override.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmDefaults {
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u32>,
+    pub top_p: Option<f64>,
+}
+
+/// Per-provider LLM configuration (anthropic, openai, gemini, ollama).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmProviderConfig {
+    /// Base URL for the provider API (e.g. https://api.anthropic.com).
+    pub endpoint: Option<String>,
+    /// Env var name for API key (e.g. ANTHROPIC_API_KEY).
+    pub api_key_env: Option<String>,
+    /// Default model when not overridden (e.g. claude-sonnet-4-6).
+    pub default_model: Option<String>,
+    /// Default temperature, max_tokens, top_p for this provider.
+    pub defaults: Option<LlmDefaults>,
+}
+
+/// Named profile: references a provider with optional overrides.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmProfile {
+    /// Provider name (e.g. anthropic, openai).
+    pub provider: Option<String>,
+    /// Optional model override.
+    pub model: Option<String>,
+    /// Optional param overrides.
+    pub defaults: Option<LlmDefaults>,
+}
+
+/// Multi-provider LLM configuration (Section P).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LlmConfig {
+    /// Provider name -> config. Keys: anthropic, openai, gemini, ollama.
+    pub providers: HashMap<String, LlmProviderConfig>,
+    /// Default provider when not specified (e.g. anthropic).
+    pub default_provider: Option<String>,
+    /// Optional named profiles (profile name -> provider + overrides).
+    pub profiles: Option<HashMap<String, LlmProfile>>,
+}
+
 /// Minimal workspace-level configuration (LLM endpoints, defaults).
 /// Loaded from `content_root/config/workspace.yaml`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceConfig {
-    /// Optional LLM endpoint URL (e.g. Anthropic base URL).
+    /// Optional LLM endpoint URL (legacy: Anthropic base URL when llm.providers not set).
     pub llm_endpoint: Option<String>,
+    /// Multi-provider LLM config (Section P).
+    pub llm: Option<LlmConfig>,
     /// Optional default settings (timeouts, etc.).
     pub defaults: Option<DefaultConfig>,
 }
@@ -94,6 +144,22 @@ defaults:
     llm: 60s
     shell: 120s
     agent_send: 300s
+# Optional: multi-LLM providers (Section P). Uncomment and set api_key_env to use.
+# llm:
+#   default_provider: anthropic
+#   providers:
+#     anthropic:
+#       api_key_env: ANTHROPIC_API_KEY
+#       default_model: claude-sonnet-4-6
+#       defaults:
+#         temperature: 0.7
+#         max_tokens: 4096
+#     openai:
+#       api_key_env: OPENAI_API_KEY
+#       default_model: gpt-4o
+#       defaults:
+#         temperature: 0.7
+#         max_tokens: 2000
 "#;
 
 /// Subdirectories created under the content root (config, agents, plans, etc.).
@@ -457,6 +523,48 @@ mod tests {
 
         let contents = std::fs::read_to_string(content.join("config/workspace.yaml")).expect("read");
         assert_eq!(contents, custom);
+    }
+
+    #[test]
+    fn load_config_parses_llm_providers_and_defaults() {
+        let yaml = r#"
+defaults:
+  timeouts:
+    llm: 30s
+llm:
+  default_provider: anthropic
+  providers:
+    anthropic:
+      api_key_env: ANTHROPIC_API_KEY
+      default_model: claude-sonnet-4-6
+      defaults:
+        temperature: 0.7
+        max_tokens: 4096
+    openai:
+      api_key_env: OPENAI_API_KEY
+      default_model: gpt-4o
+      defaults:
+        temperature: 0.5
+        max_tokens: 2000
+"#;
+        let config: WorkspaceConfig = serde_yaml::from_str(yaml).expect("parse");
+        assert!(config.defaults.is_some());
+        assert_eq!(
+            config.defaults.as_ref().and_then(|d| d.timeouts.as_ref()).and_then(|t| t.llm.as_deref()),
+            Some("30s")
+        );
+        let llm = config.llm.as_ref().expect("llm config");
+        assert_eq!(llm.default_provider.as_deref(), Some("anthropic"));
+        assert_eq!(llm.providers.len(), 2);
+        let an = llm.providers.get("anthropic").expect("anthropic");
+        assert_eq!(an.api_key_env.as_deref(), Some("ANTHROPIC_API_KEY"));
+        assert_eq!(an.default_model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(an.defaults.as_ref().and_then(|d| d.temperature), Some(0.7));
+        assert_eq!(an.defaults.as_ref().and_then(|d| d.max_tokens), Some(4096));
+        let oai = llm.providers.get("openai").expect("openai");
+        assert_eq!(oai.api_key_env.as_deref(), Some("OPENAI_API_KEY"));
+        assert_eq!(oai.default_model.as_deref(), Some("gpt-4o"));
+        assert_eq!(oai.defaults.as_ref().and_then(|d| d.temperature), Some(0.5));
     }
 
     #[test]

@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_dsl::{
     AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue,
-    ExecutorBackend, ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteStep, LlmRunner,
-    LoopStep, PromptMergeStep, ScriptEngine, ScriptRunStep, Step, StepContext, StepExecutor,
-    StepNode,
+    ExecutorBackend, ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteOptions,
+    LlmCompleteStep, LlmRunner, LoopStep, PromptMergeStep, ScriptEngine, ScriptRunStep, Step,
+    StepContext, StepExecutor, StepNode,
 };
 use std::sync::Arc;
 
@@ -205,8 +205,10 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
 }
 
 /// Mock LLM runner that returns a fixed response map for plan-level llm.complete steps.
+/// Optionally records the last options passed for tests.
 struct MockLlmRunner {
     response_payload: String,
+    pub last_options: std::sync::Mutex<Option<LlmCompleteOptions>>,
 }
 
 #[async_trait::async_trait]
@@ -215,7 +217,11 @@ impl LlmRunner for MockLlmRunner {
         &self,
         _system: Option<&str>,
         _user: &str,
+        options: Option<&LlmCompleteOptions>,
     ) -> Result<ContextValue, mmm_dsl::DslError> {
+        if let Some(o) = options {
+            *self.last_options.lock().unwrap() = Some(o.clone());
+        }
         let mut m = IndexMap::new();
         m.insert("type".to_string(), ContextValue::String("result".to_string()));
         m.insert(
@@ -245,6 +251,7 @@ async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
 
     let llm_runner: Arc<dyn LlmRunner> = Arc::new(MockLlmRunner {
         response_payload: "mock completion".to_string(),
+        last_options: std::sync::Mutex::new(None),
     });
     let mut executor = StepExecutor::new(ctx, backend, None, Some(llm_runner), None);
 
@@ -308,6 +315,63 @@ async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
 }
 
 #[tokio::test]
+async fn executor_llm_complete_forwards_provider_and_model_options() {
+    let backend = Arc::new(MockBackend::new("ignored", "ignored"));
+    let ctx = StepContext::new();
+    let mock = Arc::new(MockLlmRunner {
+        response_payload: "ok".to_string(),
+        last_options: std::sync::Mutex::new(None),
+    });
+    let runner: Arc<dyn LlmRunner> = mock.clone();
+    let mut executor = StepExecutor::new(ctx, backend, None, Some(runner), None);
+
+    let steps = vec![
+        step_node(
+            "call-llm",
+            Some("llm_response"),
+            Step::LlmComplete(LlmCompleteStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "prompt".to_string(),
+                        serde_yaml::Value::String("hello".to_string()),
+                    );
+                    m.insert(
+                        "provider".to_string(),
+                        serde_yaml::Value::String("openai".to_string()),
+                    );
+                    m.insert(
+                        "model".to_string(),
+                        serde_yaml::Value::String("gpt-4".to_string()),
+                    );
+                    Some(m)
+                },
+                validate: None,
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ llm_response.payload }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+
+    let _ = executor.run(&steps, None, None).await.expect("run should succeed");
+    let options = mock.last_options.lock().unwrap().clone().expect("options should be set");
+    assert_eq!(options.provider.as_deref(), Some("openai"));
+    assert_eq!(options.model.as_deref(), Some("gpt-4"));
+}
+
+#[tokio::test]
 async fn executor_script_run_puts_result_in_context() {
     let backend = Arc::new(MockBackend::new("ignored", "ignored"));
     let mut ctx = StepContext::new();
@@ -365,6 +429,7 @@ async fn validator_script_rejects_payload_containing_unwrap() {
     let script_engine = Some(ScriptEngine::new());
     let llm_runner = Arc::new(MockLlmRunner {
         response_payload: "here is code: unwrap()".to_string(),
+        last_options: std::sync::Mutex::new(None),
     });
     let mut executor = StepExecutor::new(
         ctx,
