@@ -1,4 +1,4 @@
-# MMM (Magical Maker Machine)
+# MMM (Menagerie of Mechanical Machines)
 
 A Rust TUI/CLI agentic orchestrator: agents, plans, and a DSL for defining them.
 

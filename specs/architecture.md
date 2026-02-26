@@ -1,6 +1,6 @@
-# MMM (Magical Maker Machine)
+# MMM (Menagerie of Mechanical Machines)
 
-This document describes the architecture of the MMM (Magical Maker Machine) Rust TUI/CLI Agentic Orchestrator.
+This document describes the architecture of the MMM (Menagerie of Mechanical Machines) Rust TUI/CLI Agentic Orchestrator.
 
 ## Overview
 

@@ -1,4 +1,4 @@
-//! MMM (Magical Maker Machine) — CLI entrypoint. Section J/K: thin CLI; orchestrator loop in library.
+//! MMM (Menagerie of Mechanical Machines) — CLI entrypoint. Section J/K: thin CLI; orchestrator loop in library.
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use tracing::info;
 
 #[derive(Parser)]
 #[command(name = "mmm")]
-#[command(about = "MMM (Magical Maker Machine) — agentic orchestrator")]
+#[command(about = "MMM (Menagerie of Mechanical Machines) — agentic orchestrator")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -43,7 +43,7 @@ async fn main() {
     let config = Config::from_cwd(cwd.clone());
     let workspace = resolve_current_workspace(&cwd);
 
-    info!("MMM — Magical Maker Machine (Section K: orchestrator loop)");
+    info!("MMM — Menagerie of Mechanical Machines (Section K: orchestrator loop)");
     info!("global: {:?}", resolve_global_dir());
     if let Some(ref ws) = workspace {
         info!("workspace: {:?}", ws);
