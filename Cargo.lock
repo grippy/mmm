@@ -873,6 +873,7 @@ dependencies = [
 name = "mmm"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "indexmap",
  "mmm-agent",

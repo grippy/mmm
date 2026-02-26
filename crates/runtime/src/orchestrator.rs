@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
-use mmm_dsl::CompiledDefinition;
+use mmm_dsl::{CompiledDefinition, LlmRunner};
 
 use crate::plan_agent::{run_plan_agent, AgentSpawner};
 use crate::types::{InstanceId, PlanCmd, PlanId, PlanResult};
@@ -44,12 +44,14 @@ impl Orchestrator {
     /// Spawns a plan agent for the given compiled plan and instance id; registers by instance_id.
     /// If `agent_spawner` is Some, real agent loops are used; otherwise simulated echo agents.
     /// If `content_root` is Some, task log is written and recovery from tasks.log is supported.
+    /// If `llm_runner` is Some, plan-level llm.complete steps will use it.
     pub fn spawn_plan(
         &mut self,
         compiled: Arc<CompiledDefinition>,
         instance_id: InstanceId,
         agent_spawner: Option<AgentSpawner>,
         content_root: Option<PathBuf>,
+        llm_runner: Option<Arc<dyn LlmRunner>>,
     ) -> (PlanId, PlanHandle) {
         let plan_id = PlanId::from_plan_name(&compiled.name);
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
@@ -59,6 +61,7 @@ impl Orchestrator {
             cmd_rx,
             agent_spawner,
             content_root,
+            llm_runner,
         ));
         self.plan_registry
             .insert(instance_id.clone(), cmd_tx.clone());

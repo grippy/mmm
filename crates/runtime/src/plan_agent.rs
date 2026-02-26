@@ -27,6 +27,7 @@ pub struct AgentSpawnSpec {
     pub user_prompt: String,
     pub goal: Option<String>,
     /// Tools config from agent definition (e.g. "llm": {}, "shell": {}). Spawner builds `Vec<Arc<dyn Tool>>` from this.
+    /// Key order determines tool order; spawner should pass same-order names to the agent loop for dispatch.
     pub tools_config: IndexMap<String, serde_yaml::Value>,
 }
 
@@ -36,12 +37,14 @@ pub type AgentSpawner = Arc<dyn Fn(AgentSpawnSpec) + Send + Sync>;
 /// Runs the plan agent: receives PlanCmd, on Start runs the DSL executor.
 /// If `agent_spawner` is Some, each agent is spawned via it (real agent loop); otherwise simulated echo agents are used.
 /// If `content_root` is Some, task log is written and recovery from existing tasks.log is supported.
+/// If `llm_runner` is Some, llm.complete steps in the plan will use it.
 pub async fn run_plan_agent(
     compiled: Arc<CompiledDefinition>,
     instance_id: InstanceId,
     mut cmd_rx: mpsc::Receiver<PlanCmd>,
     agent_spawner: Option<AgentSpawner>,
     content_root: Option<std::path::PathBuf>,
+    llm_runner: Option<Arc<dyn mmm_dsl::LlmRunner>>,
 ) -> PlanResult {
     let plan_id = PlanId::from_plan_name(&compiled.name);
     info!(
@@ -66,6 +69,7 @@ pub async fn run_plan_agent(
                     &compiled,
                     agent_spawner.as_ref(),
                     content_root.as_deref(),
+                    llm_runner.clone(),
                 )
                 .await;
                 return result;
@@ -95,6 +99,7 @@ async fn run_compiled_plan(
     compiled: &CompiledDefinition,
     agent_spawner: Option<&AgentSpawner>,
     content_root: Option<&Path>,
+    llm_runner: Option<Arc<dyn mmm_dsl::LlmRunner>>,
 ) -> PlanResult {
     let body = match &compiled.body {
         CompiledBody::Plan(p) => p,
@@ -174,7 +179,7 @@ async fn run_compiled_plan(
         ctx.set("goal", ContextValue::String(goal.clone()));
     }
     let fn_registry = crate::fn_registry::build_fn_registry(content_root);
-    let mut executor = StepExecutor::new(ctx, backend, fn_registry);
+    let mut executor = StepExecutor::new(ctx, backend, fn_registry, llm_runner);
 
     let (initial_states, observer): (
         Option<HashMap<String, StepState>>,

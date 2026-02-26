@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_dsl::{
     AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextValue, ExecutorBackend, ExecutorOutcome,
-    FnCallStep, FunctionRegistry, Step, StepContext, StepExecutor, StepNode,
+    FnCallStep, FunctionRegistry, LlmCompleteStep, LlmRunner, PromptMergeStep, Step, StepContext,
+    StepExecutor, StepNode,
 };
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ fn step_node(name: &str, output: Option<&str>, inner: Step) -> StepNode {
 async fn executor_runs_three_step_sequence() {
     let backend = Arc::new(MockBackend::new("hello", "ack"));
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None);
 
     let steps = vec![
         step_node(
@@ -149,7 +150,7 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         result: ContextValue::Map(result_map),
     });
 
-    let mut executor = StepExecutor::new(ctx, backend.clone(), Some(fn_registry));
+    let mut executor = StepExecutor::new(ctx, backend.clone(), Some(fn_registry), None);
 
     let steps = vec![
         step_node(
@@ -200,4 +201,107 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         }
         _ => panic!("expected Map, got {:?}", v),
     }
+}
+
+/// Mock LLM runner that returns a fixed response map for plan-level llm.complete steps.
+struct MockLlmRunner {
+    response_payload: String,
+}
+
+#[async_trait::async_trait]
+impl LlmRunner for MockLlmRunner {
+    async fn complete(
+        &self,
+        _system: Option<&str>,
+        _user: &str,
+    ) -> Result<ContextValue, mmm_dsl::DslError> {
+        let mut m = IndexMap::new();
+        m.insert("type".to_string(), ContextValue::String("result".to_string()));
+        m.insert(
+            "payload".to_string(),
+            ContextValue::String(self.response_payload.clone()),
+        );
+        Ok(ContextValue::Map(m))
+    }
+}
+
+#[tokio::test]
+async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
+    let backend = Arc::new(MockBackend::new("unused", "unused"));
+    let mut ctx = StepContext::new();
+    ctx.set("with", {
+        let mut m = IndexMap::new();
+        m.insert(
+            "system".to_string(),
+            ContextValue::String("You are helpful.".to_string()),
+        );
+        m.insert(
+            "user".to_string(),
+            ContextValue::String("Hello".to_string()),
+        );
+        ContextValue::Map(m)
+    });
+
+    let llm_runner: Arc<dyn LlmRunner> = Arc::new(MockLlmRunner {
+        response_payload: "mock completion".to_string(),
+    });
+    let mut executor = StepExecutor::new(ctx, backend, None, Some(llm_runner));
+
+    let steps = vec![
+        step_node(
+            "build-prompt",
+            Some("merged_prompt"),
+            Step::PromptMerge(PromptMergeStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "system".to_string(),
+                        serde_yaml::Value::String("You are helpful.".to_string()),
+                    );
+                    m.insert(
+                        "user".to_string(),
+                        serde_yaml::Value::String("Hello".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "call-llm",
+            Some("llm_response"),
+            Step::LlmComplete(LlmCompleteStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "prompt".to_string(),
+                        serde_yaml::Value::String("{{ merged_prompt }}".to_string()),
+                    );
+                    Some(m)
+                },
+                validate: None,
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ llm_response.payload }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+
+    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "mock completion"),
+        _ => panic!("expected Replied, got {:?}", outcome),
+    }
+    assert_eq!(executor.ctx.get(&["merged_prompt"]).map(|v| v.as_string()), Some("System:\nYou are helpful.\n\nUser:\nHello".to_string()));
+    assert_eq!(executor.ctx.get(&["llm_response", "payload"]).map(|v| v.as_string()), Some("mock completion".to_string()));
 }

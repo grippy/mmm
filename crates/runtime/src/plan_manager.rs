@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mmm_dsl::CompiledDefinition;
+use mmm_dsl::{CompiledDefinition, LlmRunner};
 
 use crate::orchestrator::{Orchestrator, PlanHandle};
 use crate::plan_agent::AgentSpawner;
@@ -15,6 +15,7 @@ use crate::types::{InstanceId, PlanResult};
 pub struct PlanManager {
     orchestrator: Orchestrator,
     agent_spawner: Option<AgentSpawner>,
+    llm_runner: Option<Arc<dyn LlmRunner>>,
 }
 
 impl PlanManager {
@@ -23,6 +24,7 @@ impl PlanManager {
         PlanManager {
             orchestrator: Orchestrator::new(),
             agent_spawner: None,
+            llm_runner: None,
         }
     }
 
@@ -31,7 +33,14 @@ impl PlanManager {
         PlanManager {
             orchestrator: Orchestrator::new(),
             agent_spawner: Some(agent_spawner),
+            llm_runner: None,
         }
+    }
+
+    /// Sets the LLM runner for plan-level llm.complete steps. Can be called after with_agent_spawner.
+    pub fn with_llm_runner(mut self, llm_runner: Option<Arc<dyn LlmRunner>>) -> Self {
+        self.llm_runner = llm_runner;
+        self
     }
 
     /// Starts a plan with a new instance id. Logs for this run go under workspace/logs/plans/<plan_id>/<instance_id>/.
@@ -56,6 +65,7 @@ impl PlanManager {
             instance_id.clone(),
             self.agent_spawner.clone(),
             content_root,
+            self.llm_runner.clone(),
         );
         (instance_id, handle)
     }

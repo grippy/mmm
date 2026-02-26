@@ -1,5 +1,5 @@
 //! Async step executor for compiled plan steps (DAG order).
-//! See specs/dsl-spec.md and specs/mvp-backend.md Section E/L.
+//! See specs/dsl-spec.md and specs/mvp-backend.md Section E/L/M.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,10 +8,23 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AgentReceiveStep, AgentReplyStep, AgentSendStep, FnCallStep, Step, StepNode, TemplateExpr,
+    AgentReceiveStep, AgentReplyStep, AgentSendStep, FnCallStep, LlmCompleteStep,
+    PromptMergeStep, Step, StepNode, TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
+
+/// Runner for plan-level LLM completion (e.g. llm.complete step).
+/// Implemented by the runtime/mmm using tools-llm; dsl does not depend on tools-llm.
+#[async_trait]
+pub trait LlmRunner: Send + Sync {
+    /// Runs the LLM with optional system prompt and user prompt. Returns a context-friendly response (e.g. map with type, payload).
+    async fn complete(
+        &self,
+        system: Option<&str>,
+        user: &str,
+    ) -> Result<ContextValue, DslError>;
+}
 
 /// Registry for built-in functions callable via fn.call steps (e.g. workspace.snapshot, dsl.resolve).
 /// Implemented by the runtime and passed into the executor.
@@ -119,20 +132,24 @@ pub struct StepExecutor {
     pub ctx: StepContext,
     backend: Arc<dyn ExecutorBackend>,
     fn_registry: Option<Arc<dyn FunctionRegistry>>,
+    llm_runner: Option<Arc<dyn LlmRunner>>,
 }
 
 impl StepExecutor {
     /// Creates an executor with the given context and backend.
     /// If `fn_registry` is provided, fn.call steps will invoke it; otherwise they error.
+    /// If `llm_runner` is provided, llm.complete steps will invoke it; otherwise they error.
     pub fn new(
         ctx: StepContext,
         backend: Arc<dyn ExecutorBackend>,
         fn_registry: Option<Arc<dyn FunctionRegistry>>,
+        llm_runner: Option<Arc<dyn LlmRunner>>,
     ) -> Self {
         StepExecutor {
             ctx,
             backend,
             fn_registry,
+            llm_runner,
         }
     }
 
@@ -251,6 +268,8 @@ impl StepExecutor {
             Step::AgentReceive(s) => (self.exec_agent_receive(s).await?, false),
             Step::AgentReply(s) => (self.exec_agent_reply(s)?, true),
             Step::FnCall(s) => (self.exec_fn_call(s).await?, false),
+            Step::PromptMerge(s) => (self.exec_prompt_merge(s).await?, false),
+            Step::LlmComplete(s) => (self.exec_llm_complete(s).await?, false),
             _ => {
                 return Err(DslError::UnimplementedStep(format!("{:?}", node.inner)));
             }
@@ -315,9 +334,104 @@ impl StepExecutor {
                 },
             })
     }
+
+    async fn exec_prompt_merge(&self, step: &PromptMergeStep) -> Result<ContextValue, DslError> {
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let system = render_with_key(&self.ctx, with, "system")?.unwrap_or_default();
+        let user = render_with_key(&self.ctx, with, "user")?.unwrap_or_default();
+        let merged = if system.is_empty() {
+            user
+        } else {
+            format!("System:\n{}\n\nUser:\n{}", system, user)
+        };
+        Ok(ContextValue::String(merged))
+    }
+
+    async fn exec_llm_complete(&self, step: &LlmCompleteStep) -> Result<ContextValue, DslError> {
+        let runner = self
+            .llm_runner
+            .as_ref()
+            .ok_or_else(|| DslError::Executor("llm.complete requires an LLM runner".to_string()))?;
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let prompt = render_with_key(&self.ctx, with, "prompt")?
+            .unwrap_or_else(|| String::new());
+        let system = render_with_key(&self.ctx, with, "system").ok().flatten();
+        let response = runner
+            .complete(system.as_deref(), &prompt)
+            .await?;
+        if let Some(ref rules) = step.validate {
+            validate_llm_response(rules, &response)?;
+        }
+        Ok(response)
+    }
 }
 
-/// Returns the agent role for observer logging: AgentSend -> "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn".
+/// Runs simple validation rules on LLM response. Script rules are not supported until Section N.
+fn validate_llm_response(rules: &[ValidatorRule], response: &ContextValue) -> Result<(), DslError> {
+    let payload = match response {
+        ContextValue::Map(m) => m
+            .get("payload")
+            .map(|v| v.as_string())
+            .unwrap_or_default(),
+        ContextValue::String(s) => s.clone(),
+        _ => String::new(),
+    };
+    for rule in rules {
+        match rule {
+            ValidatorRule::Envelope => {
+                if !matches!(response, ContextValue::Map(_)) {
+                    return Err(DslError::Validate {
+                        rule: "envelope".to_string(),
+                        message: "expected map response with type/payload".to_string(),
+                    });
+                }
+            }
+            ValidatorRule::PayloadMatches { pattern: Some(p), .. } => {
+                if !payload.contains(p.as_str()) {
+                    return Err(DslError::Validate {
+                        rule: "payload_matches".to_string(),
+                        message: format!("payload does not contain {:?}", p),
+                    });
+                }
+            }
+            ValidatorRule::PayloadNotMatches { pattern: Some(p), .. } => {
+                if payload.contains(p.as_str()) {
+                    return Err(DslError::Validate {
+                        rule: "payload_not_matches".to_string(),
+                        message: format!("payload must not contain {:?}", p),
+                    });
+                }
+            }
+            ValidatorRule::MaxLength { chars: Some(max), .. } => {
+                if payload.len() > *max {
+                    return Err(DslError::Validate {
+                        rule: "max_length".to_string(),
+                        message: format!("payload length {} exceeds max {}", payload.len(), max),
+                    });
+                }
+            }
+            ValidatorRule::MinLength { chars: Some(min), .. } => {
+                if payload.len() < *min {
+                    return Err(DslError::Validate {
+                        rule: "min_length".to_string(),
+                        message: format!("payload length {} below min {}", payload.len(), min),
+                    });
+                }
+            }
+            ValidatorRule::Script { .. } => {
+                return Err(DslError::Executor(
+                    "validator script not supported until Section N".to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Returns the agent role for observer logging: AgentSend -> "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn", PromptMerge/LlmComplete -> None.
 fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
     match &node.inner {
         Step::AgentSend(s) => {
@@ -332,6 +446,7 @@ fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
             let with = s.with.as_ref().unwrap_or(&empty);
             render_with_key(ctx, with, "fn").ok().flatten()
         }
+        Step::PromptMerge(_) | Step::LlmComplete(_) => None,
         _ => None,
     }
 }

@@ -268,7 +268,7 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ## Section M: Calling tools from plans and agents
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Ensure tools are **actually invoked** in (1) the **agent loop** (LLM, shell) and (2) **plan-level steps** (e.g. factory plan using llm.complete and prompt.merge). Solidify tool dispatch; add executor step types so factory can run end-to-end.
 
@@ -343,5 +343,5 @@ Backend work that remains after the sectioned build (J through N) is complete. R
 | J | DONE | Library structure + thin CLI | runtime, workspace, mmm | run/list in library |
 | K | DONE | Long-running orchestrator loop | runtime, mmm | Command channel, loop until shutdown |
 | L | DONE | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
-| M | TODO | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
+| M | DONE | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
 | N | TODO | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |

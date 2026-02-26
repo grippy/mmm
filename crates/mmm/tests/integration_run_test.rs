@@ -60,6 +60,7 @@ async fn run_plan_by_name_in_workspace_completes_and_writes_task_log() {
             user_prompt: spec.user_prompt,
             tools: vec![Arc::new(mmm_agent::StubEcho)],
             goal: spec.goal,
+            tool_names: None,
         };
         tokio::spawn(mmm_agent::run_agent_loop(config));
     });

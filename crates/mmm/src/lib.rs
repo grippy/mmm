@@ -1,13 +1,17 @@
 //! MMM library: run/list plans, config, long-running orchestrator loop.
-//! See specs/architecture.md and specs/mvp-backend.md Section J and K.
+//! See specs/architecture.md and specs/mvp-backend.md Section J, K, and M.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_agent::{run_agent_loop, AgentLoopConfig, StubEcho};
-use mmm_dsl::{parse_file, resolve, CompiledDefinition, DefinitionKind, FileLoader};
+use mmm_dsl::{
+    parse_file, resolve, ContextValue, DslError, LlmRunner, CompiledDefinition, DefinitionKind,
+    FileLoader,
+};
 use mmm_runtime::{AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, Tool};
 use mmm_tools_llm::{LlmTool, ProviderType};
 use mmm_tools_shell::ShellTool;
@@ -117,6 +121,7 @@ pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResul
         } else {
             built
         };
+        let tool_names = Some(spec.tools_config.keys().cloned().collect());
         let agent_config = AgentLoopConfig {
             agent_id: spec.agent_id,
             inbox: spec.inbox,
@@ -125,10 +130,12 @@ pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResul
             user_prompt: spec.user_prompt,
             tools,
             goal: spec.goal,
+            tool_names,
         };
         tokio::spawn(run_agent_loop(agent_config));
     });
-    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
+    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
+        .with_llm_runner(build_llm_runner());
     let (_instance_id, handle) = plan_manager.start_plan(compiled, content_root);
     handle
         .send_cmd(PlanCmd::Start)
@@ -164,6 +171,7 @@ pub async fn run_orchestrator_loop(
         } else {
             built
         };
+        let tool_names = Some(spec.tools_config.keys().cloned().collect());
         let agent_config = AgentLoopConfig {
             agent_id: spec.agent_id,
             inbox: spec.inbox,
@@ -172,10 +180,12 @@ pub async fn run_orchestrator_loop(
             user_prompt: spec.user_prompt,
             tools,
             goal: spec.goal,
+            tool_names,
         };
         tokio::spawn(run_agent_loop(agent_config));
     });
-    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
+    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
+        .with_llm_runner(build_llm_runner());
 
     while let Some(cmd) = cmd_rx.recv().await {
         let response = match cmd {
@@ -253,6 +263,52 @@ fn load_plan(path: &Path) -> Result<Arc<CompiledDefinition>, String> {
         return Err("definition is not a plan".to_string());
     }
     Ok(Arc::new(compiled))
+}
+
+/// LLM runner for plan-level llm.complete steps. Wraps LlmTool and builds from env/config.
+struct MmmLlmRunner;
+
+#[async_trait]
+impl LlmRunner for MmmLlmRunner {
+    async fn complete(
+        &self,
+        system: Option<&str>,
+        user: &str,
+    ) -> Result<ContextValue, DslError> {
+        let tool = LlmTool::new(
+            ProviderType::Anthropic,
+            None,
+            None,
+            system.map(String::from),
+            None,
+        )
+        .map_err(|e| DslError::Executor(format!("LLM runner: {}", e)))?;
+        let payload = tool
+            .run(user)
+            .await
+            .map_err(|e| DslError::Executor(format!("LLM complete: {}", e.0)))?;
+        let mut m = IndexMap::new();
+        m.insert("type".to_string(), ContextValue::String("result".to_string()));
+        m.insert("payload".to_string(), ContextValue::String(payload.clone()));
+        m.insert("prompt".to_string(), ContextValue::String(user.to_string()));
+        Ok(ContextValue::Map(m))
+    }
+}
+
+fn build_llm_runner() -> Option<Arc<dyn LlmRunner>> {
+    let runner: Arc<dyn LlmRunner> = Arc::new(MmmLlmRunner);
+    if LlmTool::new(
+        ProviderType::Anthropic,
+        None,
+        None,
+        None,
+        None,
+    ).is_ok() {
+        Some(runner)
+    } else {
+        tracing::debug!("LLM runner not available (no API key?)");
+        None
+    }
 }
 
 fn build_tools(
