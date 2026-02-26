@@ -8,7 +8,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use mmm_dsl::{
     CompiledBody, CompiledDefinition, ContextValue, DefinitionKind, ExecutorBackend, ExecutorOutcome,
-    StepContext, StepExecutor, StepObserver, StepState,
+    ScriptEngine, StepContext, StepExecutor, StepObserver, StepState,
 };
 use tokio::sync::{mpsc, oneshot};
 use tracing::info;
@@ -179,7 +179,8 @@ async fn run_compiled_plan(
         ctx.set("goal", ContextValue::String(goal.clone()));
     }
     let fn_registry = crate::fn_registry::build_fn_registry(content_root);
-    let mut executor = StepExecutor::new(ctx, backend, fn_registry, llm_runner);
+    let script_engine = Some(ScriptEngine::new());
+    let mut executor = StepExecutor::new(ctx, backend, fn_registry, llm_runner, script_engine);
 
     let (initial_states, observer): (
         Option<HashMap<String, StepState>>,
@@ -226,6 +227,17 @@ async fn run_compiled_plan(
                 plan_id: plan_id.clone(),
                 instance_id: instance_id.clone(),
                 status: PlanStatus::Completed,
+            }
+        }
+        Ok(ExecutorOutcome::Intervened(req)) => {
+            info!(
+                "plan {} suspended for intervention: {}",
+                plan_id, req.prompt
+            );
+            PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Failed,
             }
         }
         Ok(ExecutorOutcome::Aborted(reason)) => {

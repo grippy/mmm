@@ -8,11 +8,13 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AgentReceiveStep, AgentReplyStep, AgentSendStep, FnCallStep, LlmCompleteStep,
-    PromptMergeStep, Step, StepNode, TemplateExpr, ValidatorRule,
+    AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep,
+    FnCallStep, LlmCompleteStep, LoopStep, PromptMergeStep, ScriptRunStep, Step, StepNode,
+    TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
+use crate::script::ScriptEngine;
 
 /// Runner for plan-level LLM completion (e.g. llm.complete step).
 /// Implemented by the runtime/mmm using tools-llm; dsl does not depend on tools-llm.
@@ -52,10 +54,34 @@ pub trait ExecutorBackend: Send + Sync {
     fn reply(&self, payload: String);
 }
 
+/// Request for human intervention (agent.intervene or LLM intervention envelope).
+/// Runtime can map this to its own type for TUI/chat.
+#[derive(Debug, Clone)]
+pub struct InterventionRequest {
+    pub prompt: String,
+    pub kind: Option<String>,
+    pub choices: Vec<InterventionChoice>,
+}
+
+/// One choice in an intervention (key and display label).
+#[derive(Debug, Clone)]
+pub struct InterventionChoice {
+    pub key: String,
+    pub label: String,
+}
+
+/// Result of running a loop: either a value to bind, or a step outcome to propagate (Reply/Intervene).
+#[derive(Debug)]
+pub(crate) enum LoopOutcome {
+    Value(ContextValue),
+    Propagate(StepOutcome),
+}
+
 /// Outcome of running the executor to completion.
 #[derive(Debug)]
 pub enum ExecutorOutcome {
     Replied(ContextValue),
+    Intervened(InterventionRequest),
     Aborted(String),
     Failed(DslError),
 }
@@ -64,6 +90,8 @@ pub enum ExecutorOutcome {
 #[derive(Debug)]
 pub enum StepOutcome {
     Continue,
+    Break,
+    Intervene(InterventionRequest),
     Reply(ContextValue),
 }
 
@@ -133,23 +161,27 @@ pub struct StepExecutor {
     backend: Arc<dyn ExecutorBackend>,
     fn_registry: Option<Arc<dyn FunctionRegistry>>,
     llm_runner: Option<Arc<dyn LlmRunner>>,
+    script_engine: Option<ScriptEngine>,
 }
 
 impl StepExecutor {
     /// Creates an executor with the given context and backend.
     /// If `fn_registry` is provided, fn.call steps will invoke it; otherwise they error.
     /// If `llm_runner` is provided, llm.complete steps will invoke it; otherwise they error.
+    /// If `script_engine` is provided, script.run and validator script rules will use it.
     pub fn new(
         ctx: StepContext,
         backend: Arc<dyn ExecutorBackend>,
         fn_registry: Option<Arc<dyn FunctionRegistry>>,
         llm_runner: Option<Arc<dyn LlmRunner>>,
+        script_engine: Option<ScriptEngine>,
     ) -> Self {
         StepExecutor {
             ctx,
             backend,
             fn_registry,
             llm_runner,
+            script_engine,
         }
     }
 
@@ -235,13 +267,28 @@ impl StepExecutor {
 
                 match self.run_step(step).await {
                     Ok(outcome) => {
-                        states.insert(step_id.clone(), StepState::Completed);
-                        if let Some(obs) = observer {
-                            obs.step_event(step_id.as_str(), "Completed", role.as_deref());
-                        }
                         match outcome {
-                            StepOutcome::Continue => {}
-                            StepOutcome::Reply(v) => return Ok(ExecutorOutcome::Replied(v)),
+                            StepOutcome::Continue => {
+                                states.insert(step_id.clone(), StepState::Completed);
+                                if let Some(obs) = observer {
+                                    obs.step_event(step_id.as_str(), "Completed", role.as_deref());
+                                }
+                            }
+                            StepOutcome::Reply(v) => {
+                                states.insert(step_id.clone(), StepState::Completed);
+                                if let Some(obs) = observer {
+                                    obs.step_event(step_id.as_str(), "Completed", role.as_deref());
+                                }
+                                return Ok(ExecutorOutcome::Replied(v));
+                            }
+                            StepOutcome::Intervene(req) => {
+                                return Ok(ExecutorOutcome::Intervened(req));
+                            }
+                            StepOutcome::Break => {
+                                return Err(DslError::Executor(
+                                    "loop.break may only be used inside a loop".to_string(),
+                                ));
+                            }
                         }
                     }
                     Err(e) => {
@@ -270,6 +317,17 @@ impl StepExecutor {
             Step::FnCall(s) => (self.exec_fn_call(s).await?, false),
             Step::PromptMerge(s) => (self.exec_prompt_merge(s).await?, false),
             Step::LlmComplete(s) => (self.exec_llm_complete(s).await?, false),
+            Step::ScriptRun(s) => (self.exec_script(s).await?, false),
+            Step::ContextSet(s) => (self.exec_context_set(s)?, false),
+            Step::AgentIntervene(s) => return self.exec_agent_intervene(s),
+            Step::Loop(l) => {
+                let loop_outcome = self.run_loop(l).await?;
+                match loop_outcome {
+                    LoopOutcome::Value(v) => (v, false),
+                    LoopOutcome::Propagate(o) => return Ok(o),
+                }
+            }
+            Step::LoopBreak => return Ok(StepOutcome::Break),
             _ => {
                 return Err(DslError::UnimplementedStep(format!("{:?}", node.inner)));
             }
@@ -362,14 +420,149 @@ impl StepExecutor {
             .complete(system.as_deref(), &prompt)
             .await?;
         if let Some(ref rules) = step.validate {
-            validate_llm_response(rules, &response)?;
+            validate_llm_response(rules, &response, self.script_engine.as_ref())?;
         }
         Ok(response)
     }
+
+    async fn exec_script(&self, step: &ScriptRunStep) -> Result<ContextValue, DslError> {
+        let engine = self
+            .script_engine
+            .as_ref()
+            .ok_or_else(|| DslError::Executor("script.run requires a script engine".to_string()))?;
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let source = if let Some(s) = render_with_key(&self.ctx, with, "source")? {
+            s
+        } else if let Some(path_str) = render_with_key(&self.ctx, with, "file")? {
+            std::fs::read_to_string(&path_str).map_err(DslError::Io)?
+        } else {
+            return Err(DslError::Executor(
+                "script.run step must specify 'source' or 'file' in with".to_string(),
+            ));
+        };
+        engine.run(&source, &self.ctx)
+    }
+
+    fn exec_agent_intervene(
+        &self,
+        step: &AgentInterveneStep,
+    ) -> Result<StepOutcome, DslError> {
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let prompt = render_with_key(&self.ctx, with, "prompt")?
+            .unwrap_or_else(|| "How would you like to proceed?".to_string());
+        let kind = render_with_key(&self.ctx, with, "kind")?.unwrap_or_else(|| "choice".to_string());
+        let mut choices = Vec::new();
+        if let Some(serde_yaml::Value::Sequence(arr)) = with.get("choices") {
+            for item in arr {
+                if let Some(m) = item.as_mapping() {
+                    let key = m
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .unwrap_or_default();
+                    let label = m
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .unwrap_or_default();
+                    choices.push(InterventionChoice { key, label });
+                }
+            }
+        }
+        Ok(StepOutcome::Intervene(InterventionRequest {
+            prompt,
+            kind: Some(kind),
+            choices,
+        }))
+    }
+
+    async fn run_loop(&mut self, loop_step: &LoopStep) -> Result<LoopOutcome, DslError> {
+        let inner_steps = loop_step.steps.as_deref().unwrap_or(&[]);
+        let max_iter = loop_step.max.unwrap_or(100);
+        let mut last_value = ContextValue::Null;
+
+        for _iter in 0..max_iter {
+            if let Some(ref break_expr) = loop_step.break_if {
+                if self.ctx.eval_condition(break_expr)? {
+                    break;
+                }
+            }
+
+            for step in inner_steps {
+                if let Some(ref cond) = step.condition {
+                    if !self.ctx.eval_condition(cond)? {
+                        continue;
+                    }
+                }
+
+                let outcome = Box::pin(self.run_step(step)).await?;
+                match outcome {
+                    StepOutcome::Continue => {
+                        if let Some(ref out) = step.output {
+                            last_value = self
+                                .ctx
+                                .get(&[out.as_str()])
+                                .cloned()
+                                .unwrap_or(ContextValue::Null);
+                        }
+                    }
+                    StepOutcome::Break => return Ok(LoopOutcome::Value(last_value)),
+                    StepOutcome::Reply(v) => return Ok(LoopOutcome::Propagate(StepOutcome::Reply(v))),
+                    StepOutcome::Intervene(r) => {
+                        return Ok(LoopOutcome::Propagate(StepOutcome::Intervene(r)));
+                    }
+                }
+            }
+
+            if let Some(ref exhausted) = loop_step.on_exhausted {
+                let _ = exhausted;
+                // MVP: we could run the handler (e.g. Intervene/Abort); for now just continue
+            }
+        }
+
+        Ok(LoopOutcome::Value(last_value))
+    }
+
+    fn exec_context_set(&mut self, step: &ContextSetStep) -> Result<ContextValue, DslError> {
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        if let (Some(k), Some(v)) = (with.get("key"), with.get("value")) {
+            let key_str = k.as_str().map(String::from).unwrap_or_default();
+            let val_str = v.as_str().map(String::from).unwrap_or_default();
+            let mut key_expr = TemplateExpr::from_raw(key_str);
+            if key_expr.parts.is_empty() {
+                key_expr.parts = TemplateExpr::compile_parts(&key_expr.raw);
+            }
+            let mut val_expr = TemplateExpr::from_raw(val_str);
+            if val_expr.parts.is_empty() {
+                val_expr.parts = TemplateExpr::compile_parts(&val_expr.raw);
+            }
+            let key_rendered = self.ctx.render(&key_expr)?;
+            let val_rendered = self.ctx.render(&val_expr)?;
+            self.ctx.set(&key_rendered, ContextValue::String(val_rendered));
+        } else {
+            for (key, v) in with {
+                let s = v.as_str().map(String::from).unwrap_or_default();
+                let mut expr = TemplateExpr::from_raw(s);
+                if expr.parts.is_empty() {
+                    expr.parts = TemplateExpr::compile_parts(&expr.raw);
+                }
+                let rendered = self.ctx.render(&expr)?;
+                self.ctx.set(key, ContextValue::String(rendered));
+            }
+        }
+        Ok(ContextValue::Null)
+    }
 }
 
-/// Runs simple validation rules on LLM response. Script rules are not supported until Section N.
-fn validate_llm_response(rules: &[ValidatorRule], response: &ContextValue) -> Result<(), DslError> {
+/// Runs validation rules on LLM response. Script rules use Rhai when script_engine is provided.
+fn validate_llm_response(
+    rules: &[ValidatorRule],
+    response: &ContextValue,
+    script_engine: Option<&ScriptEngine>,
+) -> Result<(), DslError> {
     let payload = match response {
         ContextValue::Map(m) => m
             .get("payload")
@@ -420,10 +613,33 @@ fn validate_llm_response(rules: &[ValidatorRule], response: &ContextValue) -> Re
                     });
                 }
             }
-            ValidatorRule::Script { .. } => {
-                return Err(DslError::Executor(
-                    "validator script not supported until Section N".to_string(),
-                ));
+            ValidatorRule::Script {
+                source: Some(src),
+                ..
+            } => {
+                let engine = script_engine.ok_or_else(|| {
+                    DslError::Executor(
+                        "validator script requires a script engine".to_string(),
+                    )
+                })?;
+                let empty_ctx = StepContext::new();
+                let ok = engine.run_bool(
+                    src,
+                    &empty_ctx,
+                    &[("llm_response", response.clone())],
+                )?;
+                if !ok {
+                    return Err(DslError::Validate {
+                        rule: "script".to_string(),
+                        message: "script returned false".to_string(),
+                    });
+                }
+            }
+            ValidatorRule::Script { source: None, .. } => {
+                return Err(DslError::Validate {
+                    rule: "script".to_string(),
+                    message: "script rule must specify source".to_string(),
+                });
             }
             _ => {}
         }

@@ -6,9 +6,10 @@ description = "DSL: AST, parser, resolver, executor for agent and plan definitio
 
 [dependencies]
 async-trait = "0.1"
+indexmap = { version = "2", features = ["serde"] }
+rhai = { version = "1.21", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
-indexmap = { version = "2", features = ["serde"] }
 thiserror = "2"
 
 [dev-dependencies]

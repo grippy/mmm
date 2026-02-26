@@ -287,7 +287,7 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ## Section N: Complete missing DSL features (including Rhai)
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Implement all DSL features specified in [dsl-spec.md](dsl-spec.md) and [dsl-implementation.md](dsl-implementation.md) that are not yet implemented. **Rhai is not supported yet** — the dsl crate has no `script.rs` and no `rhai` dependency; the executor only implements AgentSend, AgentReceive, and AgentReply; all other step types return `UnimplementedStep`.
 
@@ -344,4 +344,4 @@ Backend work that remains after the sectioned build (J through N) is complete. R
 | K | DONE | Long-running orchestrator loop | runtime, mmm | Command channel, loop until shutdown |
 | L | DONE | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
 | M | DONE | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
-| N | TODO | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |
+| N | DONE | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |

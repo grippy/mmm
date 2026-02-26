@@ -35,6 +35,9 @@ pub enum DslError {
 
     #[error("Function call failed ({name}): {message}")]
     FunctionCall { name: String, message: String },
+
+    #[error("Script error: {0}")]
+    Script(String),
 }
 
 impl From<serde_yaml::Error> for DslError {
