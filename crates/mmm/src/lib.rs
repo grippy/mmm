@@ -1,0 +1,300 @@
+//! MMM library: run/list plans, config, long-running orchestrator loop.
+//! See specs/architecture.md and specs/mvp-backend.md Section J and K.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use mmm_agent::{run_agent_loop, AgentLoopConfig, StubEcho};
+use mmm_dsl::{parse_file, resolve, CompiledDefinition, DefinitionKind, FileLoader};
+use mmm_runtime::{AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, Tool};
+use mmm_tools_llm::{LlmTool, ProviderType};
+use mmm_tools_shell::ShellTool;
+use mmm_workspace::{
+    load_config, resolve_current_workspace, resolve_plan_path as ws_resolve_plan_path,
+    list_plan_names as ws_list_plan_names, workspace_content_root, ListPlansError as WsListPlansError,
+    PlanResolutionError,
+};
+use tokio::sync::mpsc;
+use tokio::time::{timeout, Duration as TokioDuration};
+
+/// Runtime configuration: workspace root, content root, cwd, and run timeout.
+/// Tool config (timeouts, etc.) is loaded from content_root when building the spawner.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Current working directory (used for plan resolution).
+    pub cwd: PathBuf,
+    /// Workspace root if running inside a workspace (directory containing `.mmm`).
+    pub workspace_root: Option<PathBuf>,
+    /// Content root (e.g. workspace_root/.mmm) when in a workspace.
+    pub content_root: Option<PathBuf>,
+    /// Timeout in seconds for waiting for plan completion.
+    pub run_timeout_secs: u64,
+}
+
+impl Config {
+    /// Builds config from the current working directory.
+    pub fn from_cwd(cwd: PathBuf) -> Self {
+        let workspace_root = resolve_current_workspace(&cwd);
+        let content_root = workspace_root.as_ref().map(|ws| workspace_content_root(ws));
+        Config {
+            cwd,
+            workspace_root,
+            content_root,
+            run_timeout_secs: 30,
+        }
+    }
+}
+
+/// Error from listing plans.
+#[derive(Debug, thiserror::Error)]
+pub enum ListPlansError {
+    #[error("no workspace (run from a directory with .mmm)")]
+    NoWorkspace,
+    #[error(transparent)]
+    List(#[from] WsListPlansError),
+}
+
+/// Error from running a plan.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    #[error("plan resolution: {0}")]
+    Resolution(#[from] PlanResolutionError),
+    #[error("load plan: {0}")]
+    Load(String),
+    #[error("plan execution: {0}")]
+    Execution(String),
+    #[error("plan did not complete within timeout")]
+    Timeout,
+}
+
+/// Command sent to the long-running orchestrator loop (Section K).
+#[derive(Debug, Clone)]
+pub enum OrchestratorCmd {
+    /// Run a plan by name or path; wait for completion and return PlanResult.
+    Run { target: Option<String> },
+    /// List plan names in the workspace.
+    List,
+    /// Stop a running plan by instance_id.
+    Stop { instance_id: String },
+    /// Shut down the loop (loop exits after sending ShutdownAck if result_tx is open).
+    Shutdown,
+}
+
+/// Response from the orchestrator loop for each command.
+#[derive(Debug)]
+pub enum OrchestratorResponse {
+    List(Vec<String>),
+    Run(PlanResult),
+    StopAck,
+    ShutdownAck,
+    Error(String),
+}
+
+/// Lists plan names in the workspace. Requires a workspace (config.workspace_root must be Some).
+pub fn list_plans(config: &Config) -> Result<Vec<String>, ListPlansError> {
+    let workspace_root = config
+        .workspace_root
+        .as_ref()
+        .ok_or(ListPlansError::NoWorkspace)?;
+    Ok(ws_list_plan_names(workspace_root)?)
+}
+
+/// Runs a plan to completion: resolve path, load, build spawner, start, wait for result.
+pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResult, RunError> {
+    let (path, content_root) = ws_resolve_plan_path(&config.cwd, target)?;
+    let compiled = load_plan(&path).map_err(RunError::Load)?;
+    let content_root_for_spawner = content_root.clone();
+    let agent_spawner = Arc::new(move |spec: AgentSpawnSpec| {
+        let built = build_tools(
+            &spec.tools_config,
+            spec.system_prompt.as_deref(),
+            content_root_for_spawner.as_deref(),
+        );
+        let tools: Vec<Arc<dyn Tool>> = if built.is_empty() {
+            vec![Arc::new(StubEcho)]
+        } else {
+            built
+        };
+        let agent_config = AgentLoopConfig {
+            agent_id: spec.agent_id,
+            inbox: spec.inbox,
+            reply_tx: spec.reply_tx,
+            system_prompt: spec.system_prompt,
+            user_prompt: spec.user_prompt,
+            tools,
+            goal: spec.goal,
+        };
+        tokio::spawn(run_agent_loop(agent_config));
+    });
+    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
+    let (_instance_id, handle) = plan_manager.start_plan(compiled, content_root);
+    handle
+        .send_cmd(PlanCmd::Start)
+        .await
+        .map_err(|e| RunError::Execution(format!("send Start: {:?}", e)))?;
+    let result = timeout(
+        TokioDuration::from_secs(config.run_timeout_secs),
+        plan_manager.join_next(),
+    )
+    .await
+    .map_err(|_| RunError::Timeout)?
+    .ok_or_else(|| RunError::Execution("plan did not yield a result".to_string()))?;
+    Ok(result)
+}
+
+/// Runs the long-running orchestrator loop: receives commands on `cmd_rx`, executes them
+/// (List, Run, Stop, Shutdown), and sends one response per command on `result_tx`. Exits when
+/// `cmd_rx` is closed (e.g. CLI drops the sender) or when Shutdown is received.
+pub async fn run_orchestrator_loop(
+    config: Config,
+    mut cmd_rx: mpsc::Receiver<OrchestratorCmd>,
+    result_tx: mpsc::Sender<OrchestratorResponse>,
+) {
+    let content_root_for_spawner = config.content_root.clone();
+    let agent_spawner = Arc::new(move |spec: AgentSpawnSpec| {
+        let built = build_tools(
+            &spec.tools_config,
+            spec.system_prompt.as_deref(),
+            content_root_for_spawner.as_deref(),
+        );
+        let tools: Vec<Arc<dyn Tool>> = if built.is_empty() {
+            vec![Arc::new(StubEcho)]
+        } else {
+            built
+        };
+        let agent_config = AgentLoopConfig {
+            agent_id: spec.agent_id,
+            inbox: spec.inbox,
+            reply_tx: spec.reply_tx,
+            system_prompt: spec.system_prompt,
+            user_prompt: spec.user_prompt,
+            tools,
+            goal: spec.goal,
+        };
+        tokio::spawn(run_agent_loop(agent_config));
+    });
+    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        let response = match cmd {
+            OrchestratorCmd::Run { target } => {
+                match ws_resolve_plan_path(&config.cwd, target.as_deref()) {
+                    Err(e) => OrchestratorResponse::Error(e.to_string()),
+                    Ok((path, content_root)) => match load_plan(&path) {
+                        Err(e) => OrchestratorResponse::Error(e),
+                        Ok(compiled) => {
+                            let (_instance_id, handle) =
+                                plan_manager.start_plan(compiled, content_root);
+                            if let Err(e) = handle.send_cmd(PlanCmd::Start).await {
+                                OrchestratorResponse::Error(format!("send Start: {:?}", e))
+                            } else {
+                                match timeout(
+                                    TokioDuration::from_secs(config.run_timeout_secs),
+                                    plan_manager.join_next(),
+                                )
+                                .await
+                                {
+                                    Err(_) => OrchestratorResponse::Error(
+                                        "plan did not complete within timeout".to_string(),
+                                    ),
+                                    Ok(None) => OrchestratorResponse::Error(
+                                        "plan did not yield a result".to_string(),
+                                    ),
+                                    Ok(Some(result)) => OrchestratorResponse::Run(result),
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            OrchestratorCmd::List => match list_plans(&config) {
+                Ok(names) => OrchestratorResponse::List(names),
+                Err(e) => OrchestratorResponse::Error(e.to_string()),
+            },
+            OrchestratorCmd::Stop { ref instance_id } => {
+                match InstanceId::parse(instance_id) {
+                    Err(_) => OrchestratorResponse::Error("invalid instance id".to_string()),
+                    Ok(id) => {
+                        if plan_manager.stop_plan(&id).await.is_some() {
+                            OrchestratorResponse::StopAck
+                        } else {
+                            OrchestratorResponse::Error("instance not found".to_string())
+                        }
+                    }
+                }
+            }
+            OrchestratorCmd::Shutdown => {
+                let _ = result_tx.send(OrchestratorResponse::ShutdownAck).await;
+                break;
+            }
+        };
+        if result_tx.send(response).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn load_plan(path: &Path) -> Result<Arc<CompiledDefinition>, String> {
+    let raw = parse_file(path).map_err(|e| format!("parse error: {:?}", e))?;
+    let base = path.parent().unwrap_or(path);
+    let loader = FileLoader::new(base);
+    let compiled = resolve(raw, &loader).map_err(|errs| {
+        format!(
+            "resolve errors: {}",
+            errs.iter()
+                .map(|e| format!("{:?}", e))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })?;
+    if compiled.kind != DefinitionKind::Plan {
+        return Err("definition is not a plan".to_string());
+    }
+    Ok(Arc::new(compiled))
+}
+
+fn build_tools(
+    tools_config: &IndexMap<String, serde_yaml::Value>,
+    system_prompt: Option<&str>,
+    content_root: Option<&Path>,
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
+    let shell_timeout = content_root
+        .and_then(load_config)
+        .and_then(|c| {
+            c.defaults
+                .as_ref()
+                .and_then(|d| d.timeouts.as_ref())
+                .and_then(|t| t.shell.as_ref().cloned())
+        })
+        .and_then(|s| s.trim_end_matches('s').parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(120));
+
+    for (name, _value) in tools_config {
+        match name.as_str() {
+            "llm" => {
+                if let Ok(t) = LlmTool::new(
+                    ProviderType::Anthropic,
+                    None,
+                    None,
+                    system_prompt.map(String::from),
+                    None,
+                ) {
+                    tools.push(Arc::new(t));
+                } else {
+                    tracing::warn!("LLM tool skipped (no API key?)");
+                }
+            }
+            "shell" => {
+                tools.push(Arc::new(
+                    ShellTool::new().with_timeout(Some(shell_timeout)),
+                ));
+            }
+            _ => {}
+        }
+    }
+    tools
+}

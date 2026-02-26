@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "MMM application binary: CLI/TUI entrypoint"
 
+[lib]
+name = "mmm"
+path = "src/lib.rs"
+
 [[bin]]
 name = "mmm"
 path = "src/main.rs"
@@ -11,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 indexmap = "2"
+thiserror = "2"
 mmm-agent = { path = "../agent" }
 mmm-dsl = { path = "../dsl" }
 mmm-runtime = { path = "../runtime" }

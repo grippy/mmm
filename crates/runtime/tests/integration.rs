@@ -169,6 +169,22 @@ steps:
     assert_eq!(result.instance_id, instance_id);
 }
 
+#[tokio::test]
+async fn plan_manager_stop_plan_by_instance_id_yields_stopped_result() {
+    let mut pm = PlanManager::new();
+    let compiled = empty_plan("stop-me", "goal");
+    let (instance_id, _handle) = pm.start_plan(compiled, None);
+    // Do not send Start so the plan is still idle; then Stop and reap.
+    let stopped = pm.stop_plan(&instance_id).await;
+    assert!(stopped.is_some(), "stop_plan should find the instance");
+    let result = timeout(Duration::from_secs(5), pm.join_next())
+        .await
+        .expect("timeout")
+        .expect("plan should finish after Stop");
+    assert_eq!(result.instance_id, instance_id);
+    assert_eq!(result.status, PlanStatus::Stopped);
+}
+
 #[test]
 fn plan_log_dir_contains_instance_id_in_path() {
     let content_root = Path::new("/tmp/workspace");

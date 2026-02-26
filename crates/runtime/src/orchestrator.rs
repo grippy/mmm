@@ -74,6 +74,14 @@ impl Orchestrator {
     pub async fn join_next(&mut self) -> Option<PlanResult> {
         self.join_set.join_next().await.and_then(|r| r.ok())
     }
+
+    /// Sends Stop to the plan agent for the given instance_id. Returns `Some(())` if the
+    /// instance was found and Stop was sent; `None` if unknown instance.
+    pub async fn stop_plan(&mut self, instance_id: &InstanceId) -> Option<()> {
+        let cmd_tx = self.plan_registry.get(instance_id)?;
+        cmd_tx.send(PlanCmd::Stop).await.ok()?;
+        Some(())
+    }
 }
 
 impl Default for Orchestrator {

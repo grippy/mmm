@@ -99,6 +99,99 @@ defaults:
 /// Subdirectories created under the content root (config, agents, plans, etc.).
 const CONTENT_SUBDIRS: &[&str] = &["config", "agents", "plans", "lib", "logs", "functions"];
 
+/// Error from resolving a plan path (by name or path).
+#[derive(Debug, thiserror::Error)]
+pub enum PlanResolutionError {
+    #[error("missing plan name or path. Usage: mmm run <plan-name>  or  mmm run path/to/plan.yaml")]
+    MissingTarget,
+    #[error("plan file not found: {0}")]
+    NotFound(PathBuf),
+    #[error("not a file: {0}")]
+    NotAFile(PathBuf),
+    #[error("no workspace (run from a directory with .mmm, or use: mmm run path/to/plan.yaml)")]
+    NoWorkspace,
+    #[error("plan not found: {name} (looked in {root}/plans/)")]
+    PlanNotFoundInWorkspace { name: String, root: PathBuf },
+}
+
+/// Error from listing plan names in a workspace.
+#[derive(Debug, thiserror::Error)]
+pub enum ListPlansError {
+    #[error("failed to read plans dir: {0}")]
+    ReadDir(#[from] std::io::Error),
+}
+
+/// Resolves plan path and content_root.
+///
+/// For plan name: requires workspace; path = workspace/plans/<name>.yaml (.yml fallback).
+/// For path: uses path as-is; content_root = current workspace if cwd is in one.
+pub fn resolve_plan_path(
+    cwd: &Path,
+    target: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>), PlanResolutionError> {
+    let workspace = resolve_current_workspace(cwd);
+    let content_root = workspace.as_ref().map(|ws| workspace_content_root(ws));
+
+    let target = match target {
+        Some(t) => t,
+        None => return Err(PlanResolutionError::MissingTarget),
+    };
+
+    let looks_like_path = target.contains(std::path::MAIN_SEPARATOR)
+        || target.contains('/')
+        || target.contains('\\');
+    let path_buf = PathBuf::from(target);
+    let is_existing_file = path_buf.is_file();
+
+    if looks_like_path || is_existing_file {
+        if !path_buf.exists() {
+            return Err(PlanResolutionError::NotFound(path_buf));
+        }
+        if !path_buf.is_file() {
+            return Err(PlanResolutionError::NotAFile(path_buf));
+        }
+        return Ok((path_buf, content_root));
+    }
+
+    let ws = workspace.ok_or(PlanResolutionError::NoWorkspace)?;
+    let root = workspace_content_root(&ws);
+    let plans_dir = root.join("plans");
+    let yaml = plans_dir.join(target).with_extension("yaml");
+    let yml = plans_dir.join(target).with_extension("yml");
+    if yaml.is_file() {
+        return Ok((yaml, Some(root)));
+    }
+    if yml.is_file() {
+        return Ok((yml, Some(root)));
+    }
+    Err(PlanResolutionError::PlanNotFoundInWorkspace {
+        name: target.to_string(),
+        root,
+    })
+}
+
+/// Lists plan names (stems) in workspace/plans/ (.yaml and .yml), sorted.
+///
+/// Returns an empty vec if the plans directory does not exist.
+pub fn list_plan_names(workspace_root: &Path) -> Result<Vec<String>, ListPlansError> {
+    let content = workspace_content_root(workspace_root);
+    let plans_dir = content.join("plans");
+    if !plans_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&plans_dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .map_or(false, |ext| ext == "yaml" || ext == "yml")
+        })
+        .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// Error from initializing a workspace.
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
@@ -282,5 +375,69 @@ mod tests {
 
         let contents = std::fs::read_to_string(content.join("config/workspace.yaml")).expect("read");
         assert_eq!(contents, custom);
+    }
+
+    #[test]
+    fn resolve_plan_path_with_workspace_and_name_returns_path_and_content_root() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        init_workspace(root, false).expect("init");
+        let content = root.join(WORKSPACE_MARKER);
+        let plans_dir = content.join("plans");
+        std::fs::write(plans_dir.join("minimal.yaml"), "name: minimal\n").expect("write");
+
+        let (path, content_root) =
+            resolve_plan_path(root, Some("minimal")).expect("resolve should succeed");
+        assert_eq!(path, plans_dir.join("minimal.yaml"));
+        assert_eq!(content_root, Some(content.clone()));
+    }
+
+    #[test]
+    fn resolve_plan_path_without_workspace_and_name_returns_error() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        // No .mmm workspace
+
+        let err = resolve_plan_path(root, Some("minimal")).expect_err("should fail");
+        match &err {
+            PlanResolutionError::NoWorkspace => {}
+            _ => panic!("expected NoWorkspace, got {:?}", err),
+        }
+    }
+
+    #[test]
+    fn resolve_plan_path_missing_target_returns_error() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+
+        let err = resolve_plan_path(root, None).expect_err("should fail");
+        match &err {
+            PlanResolutionError::MissingTarget => {}
+            _ => panic!("expected MissingTarget, got {:?}", err),
+        }
+    }
+
+    #[test]
+    fn list_plan_names_returns_sorted_stems() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        init_workspace(root, false).expect("init");
+        let plans_dir = root.join(WORKSPACE_MARKER).join("plans");
+        std::fs::write(plans_dir.join("beta.yaml"), "").expect("write");
+        std::fs::write(plans_dir.join("alpha.yml"), "").expect("write");
+
+        let names = list_plan_names(root).expect("list should succeed");
+        assert_eq!(names, ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn list_plan_names_empty_plans_dir_returns_empty_vec() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        init_workspace(root, false).expect("init");
+        // plans/ exists but is empty
+
+        let names = list_plan_names(root).expect("list should succeed");
+        assert!(names.is_empty());
     }
 }

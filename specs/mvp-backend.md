@@ -212,7 +212,7 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ## Section J: Library structure and thin CLI
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Move "run" and "list" logic out of the binary into the runtime (or a small core layer) so the **mmm** binary only parses CLI args and instantiates config, then calls into the library. Enables reuse from a future Tauri app.
 
@@ -230,7 +230,7 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ## Section K: Long-running orchestrator command loop
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** The orchestrator (or a wrapper) runs as a **long-lived process** that accepts **commands** (Run, List, Stop) over a channel instead of "run once and exit." CLI can start the loop, send one command, and wait or exit; future Tauri app keeps the loop running.
 
@@ -340,8 +340,8 @@ Backend work that remains after the sectioned build (J through N) is complete. R
 | G | DONE | LLM (Anthropic) + Shell tools | tools-llm, tools-shell, agent | Real tools |
 | H | DONE | Task log NDJSON + recovery | runtime, workspace | Persist and replay |
 | I | DONE | End-to-end backend + CLI | all | `mmm run <plan>` |
-| J | TODO | Library structure + thin CLI | runtime, workspace, mmm | run/list in library |
-| K | TODO | Long-running orchestrator loop | runtime, mmm | Command channel, loop until shutdown |
+| J | DONE | Library structure + thin CLI | runtime, workspace, mmm | run/list in library |
+| K | DONE | Long-running orchestrator loop | runtime, mmm | Command channel, loop until shutdown |
 | L | TODO | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
 | M | TODO | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
 | N | TODO | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |

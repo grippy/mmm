@@ -64,6 +64,12 @@ impl PlanManager {
     pub async fn join_next(&mut self) -> Option<PlanResult> {
         self.orchestrator.join_next().await
     }
+
+    /// Sends Stop to the plan agent for the given instance_id. Returns `Some(())` if the
+    /// instance was found and Stop was sent; `None` if unknown instance.
+    pub async fn stop_plan(&mut self, instance_id: &InstanceId) -> Option<()> {
+        self.orchestrator.stop_plan(instance_id).await
+    }
 }
 
 impl Default for PlanManager {
