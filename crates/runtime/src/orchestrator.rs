@@ -45,6 +45,7 @@ impl Orchestrator {
     /// If `agent_spawner` is Some, real agent loops are used; otherwise simulated echo agents.
     /// If `content_root` is Some, task log is written and recovery from tasks.log is supported.
     /// If `llm_runner` is Some, plan-level llm.complete steps will use it.
+    /// If `heartbeat_tx` is Some, the plan agent will send heartbeats on it every 5s.
     pub fn spawn_plan(
         &mut self,
         compiled: Arc<CompiledDefinition>,
@@ -52,6 +53,7 @@ impl Orchestrator {
         agent_spawner: Option<AgentSpawner>,
         content_root: Option<PathBuf>,
         llm_runner: Option<Arc<dyn LlmRunner>>,
+        heartbeat_tx: Option<mpsc::Sender<(InstanceId, ())>>,
     ) -> (PlanId, PlanHandle) {
         let plan_id = PlanId::from_plan_name(&compiled.name);
         let (cmd_tx, cmd_rx) = mpsc::channel(16);
@@ -62,6 +64,7 @@ impl Orchestrator {
             agent_spawner,
             content_root,
             llm_runner,
+            heartbeat_tx,
         ));
         self.plan_registry
             .insert(instance_id.clone(), cmd_tx.clone());

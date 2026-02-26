@@ -311,19 +311,101 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ---
 
-## Future — backend work after Sections J–N
+The following sections (O–R) extend the backend with durability, multi-LLM config, agent pools, and remaining DSL steps.
 
-Backend work that remains after the sectioned build (J through N) is complete. Reference [architecture.md](architecture.md) for details.
+## Section O: Orchestrator state store and recovery
 
-- **Orchestrator state store and recovery** — Persist plan state (Defined, Running, Suspended, Recovering, Completed, Failed) to workspace. On startup, load state store; restart plans in Running/Recovering; leave Suspended/Completed/Failed as-is. Heartbeats from plan agents; treat missed heartbeats as crash and initiate recovery.
-- **Plan-level durability** — Task log and replay exist (Section H). Remaining: state.json snapshot format and replay semantics; optional resume of in-flight plans after restart.
-- **MCP (Model Context Protocol)** — mcp.call step in executor; MCP client crate; discover and register MCP tools from workspace/config; pass schemas to factory (workspace.snapshot) and agents. Import source `mcp://server` in DSL; resolver and symbol table for MCP tools.
-- **Multi-LLM providers and config** — Add Google, OpenAI provider dispatch; workspace config per provider/profile (architecture: Anthropic first, then Google, OpenAI).
-- **Agent pools** — Pool as single logical handle; round-robin or least-busy dispatch; spawn_one/reap_one. Plan agent spawns pools per role when pool config present.
-- **Human intervention flow** — Agent returns intervention envelope → executor surfaces to plan agent → chat agent or TUI receives prompt/choices → user responds → response injected, agent resumes. Backend: intervention outcome type, suspension/resume, (with TUI) channel to frontend.
+**Status: DONE**
+
+**Goal:** Persist plan state to the workspace and recover Running/Recovering plans on startup; add heartbeats from plan agents so the orchestrator can detect crashes and initiate recovery.
+
+**Crates:** `runtime`, `workspace`.
+
+**Deliverables:**
+
+- **State store:** New type (e.g. `PlanStateStore` or under `workspace`) that reads/writes plan state under the workspace (e.g. `workspace/logs/orchestrator/state.json` or per-plan state files). States: Defined, Running, Suspended, Recovering, Completed, Failed (per [architecture.md](architecture.md) "Orchestrator — Plan Lifecycle").
+- **Orchestrator:** On startup, load state store; for each plan in Running or Recovering, call a recover path (spawn plan agent with recover flag so it replays task log and resumes). Leave Suspended/Completed/Failed as-is.
+- **Heartbeats:** Plan agents periodically send a heartbeat to the orchestrator (e.g. over a dedicated channel or with PlanResult::Heartbeat). Orchestrator tracks last heartbeat per plan; if N consecutive heartbeats are missed, treat plan as crashed and initiate recovery (restart plan agent, replay log).
+- **Persistence:** On plan start/stop/suspend/complete/fail, orchestrator updates state store.
+
+**Tests:** State store round-trip; orchestrator startup with one saved Running plan restarts it; (optional) missed heartbeats trigger recovery.
+
+**Acceptance:** Restart mmm after starting a plan; orchestrator reloads state and restarts the plan in Recovering; task log replay used to restore task state.
+
+---
+
+## Section P: Multi-LLM providers and config
+
+**Status: TODO**
+
+**Goal:** Support multiple LLM providers (Anthropic, Google, OpenAI, Ollama) via workspace config and per-call options; pass provider, model, and params (temperature, max_tokens, etc.) when invoking LLM from agent loop and from plan-level llm.complete.
+
+**Crates:** `workspace`, `tools-llm`, `agent`, `dsl`, `runtime`, `mmm`.
+
+**Deliverables:**
+
+- **Workspace config:** Extend [WorkspaceConfig](crates/workspace/src/lib.rs) (or config schema) with per-provider settings: e.g. `llm.providers.anthropic`, `llm.providers.openai`, etc., each with optional `endpoint`, `api_key_env`, `default_model`, and optional `defaults` (temperature, max_tokens). Optional named profiles that reference a provider + overrides.
+- **Agent/plan LLM config:** When building tools and when running llm.complete, read agent/plan `tools.llm` (and step-level overrides if specified in spec): `provider`, `model`, `temperature`, `max_tokens`, and any other supported params. Resolve provider and model from workspace config when not fully specified.
+- **LlmRunner / build_tools:** Plan-level `LlmRunner` and agent `build_tools` use config + optional step/agent overrides to select provider (e.g. `create_provider` in [tools-llm](crates/tools-llm/src/llm.rs)), model, and params for each call. Remove hardcoded Anthropic-only path.
+- **Threshold and other settings:** Document or add any "threshold" and other settings used by the product (e.g. max_tokens, temperature, top_p) in config and in DSL so they can be passed through to each LLM provider.
+
+**Tests:** Config load with multiple providers; build_tools / LlmRunner use specified provider and model from config and from agent YAML.
+
+**Acceptance:** Workspace config defines two providers (e.g. Anthropic and OpenAI); a plan or agent can specify `provider: openai` and `model: gpt-4` and the correct backend is used with the right params.
+
+---
+
+## Section Q: Agent pools
+
+**Status: TODO**
+
+**Goal:** Plan agent spawns **pools** when an agent def has `pool` config; pool exposes a single logical handle with round-robin (or least-busy) dispatch; support sending messages to multiple agents (e.g. broadcast to pool or explicit list of roles).
+
+**Crates:** `runtime`, `dsl`, `mmm`.
+
+**Deliverables:**
+
+- **Pool runtime:** When spawning agents from a plan, if `AgentRef` has `pool: { min, max }`, spawn `min` (or 1) agent tasks and maintain a pool handle that dispatches incoming messages to one member (round-robin or least-busy). Implement spawn_one/reap_one for scaling within min/max if time permits.
+- **Single logical handle:** Plan agent and executor see one handle per role (e.g. "coder"); internally it is either one agent or a pool. No change to executor step semantics for single `to:`.
+- **Send to multiple agents:** Extend `agent.send` semantics so `to` can be a list of agent names (e.g. `to: [coder, qa]`). Executor sends to each and gathers replies (e.g. collect into a list in context, or define a clear output shape). AST/parser: allow `to` as string or list of strings; executor and backend resolve to multiple handles and fan-out.
+- **Two-agent plan update:** Modify [.mmm/plans/two-agent.yaml](.mmm/plans/two-agent.yaml) (or add a variant like `two-agent-pool.yaml`): make one role a pool (e.g. coder with `pool: { min: 2, max: 4 }`), and add at least one step that sends to multiple agents (e.g. send to both pm and coder, or to pool) to demonstrate pools and multi-recipient send.
+
+**Tests:** Plan with one pooled role runs; messages are dispatched to pool members; send to list of two agents yields two replies and correct context output.
+
+**Acceptance:** `mmm run two-agent-pool` (or updated two-agent) runs with coder as a pool; one step sends to multiple agents and plan completes with combined behavior.
+
+---
+
+## Section R: Remaining DSL features (shell.exec, mcp.call)
+
+**Status: TODO**
+
+**Goal:** Implement the remaining executor step types so no step hits `UnimplementedStep`: **shell.exec** at plan/agent level, and **mcp.call** (stub or full MCP client). Optionally complete any small DSL gaps (e.g. filters, validator edge cases) noted in dsl-spec/dsl-implementation.
+
+**Crates:** `dsl`, `runtime`, `tools-shell`, optionally new `mcp` or `tools-mcp` crate.
+
+**Deliverables:**
+
+- **shell.exec in executor:** Add `Step::ShellExec(s) => self.exec_shell_exec(s).await` in the executor. Resolve `command`, `working_dir`, `stdin`, `pipes` from step `with` (templates). Call a shell runner (runtime or tools-shell) and return stdout, stderr, exit_code in context. Reuse or mirror agent loop's shell tool behavior; workspace config for timeouts/sandbox if needed.
+- **mcp.call in executor:** Add `Step::McpCall(s) => self.exec_mcp_call(s).await`. Minimal: resolve tool name and args from `with`, call a registry of MCP tool stubs or a real MCP client, return result in context. Full: MCP client crate, discover tools from workspace/config, register in function/tool registry and pass schemas to workspace.snapshot; if scope is "stub only," document that full MCP discovery is deferred to a later section.
+- **DSL gaps:** If dsl-spec or dsl-implementation lists missing filters, validator rules, or step options, add them in this section or call out in "Tests" so they are not forgotten.
+
+**Tests:** Executor test for shell.exec (mock or real `echo`); executor test for mcp.call (stub registry returns fixed value). Integration: plan with one shell.exec and one mcp.call step completes.
+
+**Acceptance:** A plan or agent step can use `run: shell.exec` and `run: mcp.call` without UnimplementedStep; results bound to context as specified in the spec.
+
+---
+
+## Future — backend work after Sections O–R
+
+Backend work that remains after the sectioned build (O through R) is complete. Reference [architecture.md](architecture.md) for details.
+
+- **Human intervention flow** — Agent returns intervention envelope; executor surfaces to plan agent; chat agent or TUI receives prompt/choices; user responds; response injected and agent resumes. Backend: intervention outcome type, suspension/resume, (with TUI) channel to frontend.
 - **TUI / frontend integration** — Tauri app; backend long-lived loop (Section K); frontend sends commands (run, list, stop) and receives events (plan status, task log, intervention requests).
+- **MCP full integration** — If Section R delivers only mcp.call stub: full MCP client, discovery from workspace/config, schemas in workspace.snapshot and agent context.
+- **Plan-level durability refinements** — state.json snapshot format and replay semantics; optional resume of in-flight plans with finer granularity.
 - **Function versioning and hot-reload** — dsl-spec open questions: function versioning/pinning; watch YAML and re-resolve without restart.
-- **Testing and runbooks** — Integration test suite; runbook for "run plan from workspace," "recover after kill," "factory generates and validates agent."
+- **Testing and runbooks** — Integration test suite; runbook for "run plan from workspace," "recover after kill," "factory generates and validates agent," "multi-provider and pool plans."
 
 ---
 
@@ -345,3 +427,7 @@ Backend work that remains after the sectioned build (J through N) is complete. R
 | L | DONE | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
 | M | DONE | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
 | N | DONE | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |
+| O | DONE | Orchestrator state store + recovery + heartbeats | runtime, workspace | Restart recovers plans; heartbeats |
+| P | TODO | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
+| Q | TODO | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
+| R | TODO | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |

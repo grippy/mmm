@@ -11,6 +11,7 @@ use mmm_dsl::{
     ScriptEngine, StepContext, StepExecutor, StepObserver, StepState,
 };
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Duration;
 use tracing::info;
 
 use crate::task_log::{replay_from_log_dir, TaskLog};
@@ -38,6 +39,7 @@ pub type AgentSpawner = Arc<dyn Fn(AgentSpawnSpec) + Send + Sync>;
 /// If `agent_spawner` is Some, each agent is spawned via it (real agent loop); otherwise simulated echo agents are used.
 /// If `content_root` is Some, task log is written and recovery from existing tasks.log is supported.
 /// If `llm_runner` is Some, llm.complete steps in the plan will use it.
+/// If `heartbeat_tx` is Some, a background task sends (instance_id, ()) every 5s until this agent returns.
 pub async fn run_plan_agent(
     compiled: Arc<CompiledDefinition>,
     instance_id: InstanceId,
@@ -45,12 +47,34 @@ pub async fn run_plan_agent(
     agent_spawner: Option<AgentSpawner>,
     content_root: Option<std::path::PathBuf>,
     llm_runner: Option<Arc<dyn mmm_dsl::LlmRunner>>,
+    heartbeat_tx: Option<mpsc::Sender<(InstanceId, ())>>,
 ) -> PlanResult {
     let plan_id = PlanId::from_plan_name(&compiled.name);
     info!(
         "plan agent started: {} (plan_id: {}, instance: {})",
         compiled.name, plan_id, instance_id
     );
+
+    // When we drop cancel_tx (on return), the heartbeat task will exit.
+    let (cancel_tx, mut cancel_rx) = mpsc::channel::<()>(1);
+    if let Some(tx) = heartbeat_tx {
+        let instance_id_h = instance_id.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(5));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = cancel_rx.recv() => break,
+                    _ = interval.tick() => {
+                        if tx.send((instance_id_h.clone(), ())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let _cancel_tx = cancel_tx;
 
     if compiled.kind != DefinitionKind::Plan {
         return PlanResult {

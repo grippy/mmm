@@ -23,6 +23,11 @@ impl PlanId {
         let hex = format!("{:04x}", hash as u16);
         PlanId(hex)
     }
+
+    /// Creates a PlanId from a stored string (e.g. when loading from state store).
+    pub fn from_str(s: &str) -> Self {
+        PlanId(s.to_string())
+    }
 }
 
 impl std::fmt::Display for PlanId {
@@ -63,6 +68,11 @@ impl InstanceId {
     /// Returns the inner string for use as a path segment (filesystem-safe).
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Creates an InstanceId from a stored string (e.g. when loading from state store).
+    pub fn from_str(s: &str) -> Self {
+        InstanceId(s.to_string())
     }
 }
 
@@ -240,6 +250,54 @@ pub struct PlanResult {
     pub plan_id: PlanId,
     pub instance_id: InstanceId,
     pub status: PlanStatus,
+}
+
+/// Orchestrator-managed plan lifecycle state (Section O).
+/// See specs/architecture.md "Orchestrator — Plan Lifecycle".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanState {
+    Defined,
+    Running,
+    Suspended,
+    Recovering,
+    Completed,
+    Failed,
+}
+
+/// Persisted plan entry for state store: plan_id, instance_id, plan_name, state.
+/// plan_name is used to resolve the plan YAML on recovery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedPlan {
+    pub plan_id: PlanId,
+    pub instance_id: InstanceId,
+    pub plan_name: String,
+    pub state: PlanState,
+}
+
+impl SavedPlan {
+    /// Creates a new saved plan entry.
+    pub fn new(
+        plan_id: PlanId,
+        instance_id: InstanceId,
+        plan_name: String,
+        state: PlanState,
+    ) -> Self {
+        SavedPlan {
+            plan_id,
+            instance_id,
+            plan_name,
+            state,
+        }
+    }
+}
+
+/// Maps PlanStatus (terminal) to PlanState for persistence.
+pub fn plan_status_to_state(status: &PlanStatus) -> PlanState {
+    match status {
+        PlanStatus::Completed => PlanState::Completed,
+        PlanStatus::Stopped => PlanState::Completed,
+        PlanStatus::Failed => PlanState::Failed,
+    }
 }
 
 /// Task identifier (step id in the plan).

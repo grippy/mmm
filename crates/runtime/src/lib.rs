@@ -6,6 +6,7 @@ pub mod fn_registry;
 pub mod orchestrator;
 pub mod plan_agent;
 pub mod plan_manager;
+pub mod state_store;
 pub mod task_log;
 pub mod types;
 
@@ -18,8 +19,9 @@ pub use task_log::{
     load_state_snapshot, replay_from_log_dir, replay_tasks_log, ReplayError, TaskLog, TaskLogEntry,
     write_state_snapshot,
 };
+pub use state_store::{PlanStateStore, StateStoreError};
 pub use types::{
-    plan_log_dir, AgentId, DummyPlan, DummyStep, Handle, InstanceId, Message, MessageKind,
-    ParseInstanceIdError, PlanCmd, PlanId, PlanResult, PlanStatus, StubConstant, StubEcho,
-    TaskId, TaskState, Tool, ToolError,
+    plan_log_dir, plan_status_to_state, AgentId, DummyPlan, DummyStep, Handle, InstanceId, Message,
+    MessageKind, ParseInstanceIdError, PlanCmd, PlanId, PlanResult, PlanState, PlanStatus,
+    SavedPlan, StubConstant, StubEcho, TaskId, TaskState, Tool, ToolError,
 };

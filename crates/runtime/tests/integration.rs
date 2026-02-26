@@ -31,7 +31,8 @@ async fn orchestrator_registers_plan_and_receives_plan_result() {
     let mut orch = Orchestrator::new();
     let compiled = empty_plan("test-plan", "test goal");
     let instance_id = InstanceId::new();
-    let (plan_id, handle) = orch.spawn_plan(compiled, instance_id.clone(), None, None, None);
+    let (plan_id, handle) =
+        orch.spawn_plan(compiled, instance_id.clone(), None, None, None, None);
     assert_eq!(handle.instance_id, instance_id);
     handle.send_cmd(PlanCmd::Start).await.unwrap();
     let result = timeout(Duration::from_secs(5), orch.join_next())

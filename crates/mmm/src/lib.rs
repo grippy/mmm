@@ -1,9 +1,10 @@
 //! MMM library: run/list plans, config, long-running orchestrator loop.
 //! See specs/architecture.md and specs/mvp-backend.md Section J, K, and M.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -12,7 +13,10 @@ use mmm_dsl::{
     parse_file, resolve, ContextValue, DslError, LlmRunner, CompiledDefinition, DefinitionKind,
     FileLoader,
 };
-use mmm_runtime::{AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, Tool};
+use mmm_runtime::{
+    AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, PlanState, PlanStateStore,
+    Tool,
+};
 use mmm_tools_llm::{LlmTool, ProviderType};
 use mmm_tools_shell::ShellTool;
 use mmm_workspace::{
@@ -151,9 +155,18 @@ pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResul
     Ok(result)
 }
 
+/// Heartbeat interval (plan agent sends every 5s).
+const HEARTBEAT_INTERVAL_SECS: u64 = 5;
+/// Consider plan crashed if no heartbeat for 3× interval.
+const HEARTBEAT_STALE_THRESHOLD_SECS: u64 = HEARTBEAT_INTERVAL_SECS * 3;
+/// How often to check for stale heartbeats.
+const HEARTBEAT_CHECK_INTERVAL_SECS: u64 = 15;
+
 /// Runs the long-running orchestrator loop: receives commands on `cmd_rx`, executes them
 /// (List, Run, Stop, Shutdown), and sends one response per command on `result_tx`. Exits when
 /// `cmd_rx` is closed (e.g. CLI drops the sender) or when Shutdown is received.
+/// When content_root is set: persists plan state, recovers Running/Recovering plans on startup,
+/// and tracks heartbeats to detect crashes and restart plan agents (Section O).
 pub async fn run_orchestrator_loop(
     config: Config,
     mut cmd_rx: mpsc::Receiver<OrchestratorCmd>,
@@ -184,64 +197,184 @@ pub async fn run_orchestrator_loop(
         };
         tokio::spawn(run_agent_loop(agent_config));
     });
-    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
-        .with_llm_runner(build_llm_runner());
 
-    while let Some(cmd) = cmd_rx.recv().await {
-        let response = match cmd {
-            OrchestratorCmd::Run { target } => {
-                match ws_resolve_plan_path(&config.cwd, target.as_deref()) {
-                    Err(e) => OrchestratorResponse::Error(e.to_string()),
-                    Ok((path, content_root)) => match load_plan(&path) {
-                        Err(e) => OrchestratorResponse::Error(e),
-                        Ok(compiled) => {
-                            let (_instance_id, handle) =
-                                plan_manager.start_plan(compiled, content_root);
-                            if let Err(e) = handle.send_cmd(PlanCmd::Start).await {
-                                OrchestratorResponse::Error(format!("send Start: {:?}", e))
-                            } else {
-                                match timeout(
-                                    TokioDuration::from_secs(config.run_timeout_secs),
-                                    plan_manager.join_next(),
-                                )
-                                .await
-                                {
-                                    Err(_) => OrchestratorResponse::Error(
-                                        "plan did not complete within timeout".to_string(),
-                                    ),
-                                    Ok(None) => OrchestratorResponse::Error(
-                                        "plan did not yield a result".to_string(),
-                                    ),
-                                    Ok(Some(result)) => OrchestratorResponse::Run(result),
+    let state_store = config.content_root.as_ref().map(|root| {
+        let path = root.join("logs").join("orchestrator").join("state.json");
+        Arc::new(PlanStateStore::new(path))
+    });
+    let (heartbeat_tx, mut heartbeat_rx) = mpsc::channel::<(InstanceId, ())>(32);
+    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner)
+        .with_llm_runner(build_llm_runner())
+        .with_state_store(state_store.clone())
+        .with_heartbeat_tx(Some(heartbeat_tx));
+
+    // Running plans: instance_id -> (plan_name, last_heartbeat).
+    let running: Arc<tokio::sync::Mutex<HashMap<InstanceId, (String, Instant)>>> =
+        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let mut pending_run: Option<InstanceId> = None;
+    let mut heartbeat_check = tokio::time::interval(TokioDuration::from_secs(HEARTBEAT_CHECK_INTERVAL_SECS));
+    heartbeat_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // Startup recovery: restart plans that were Running or Recovering.
+    if let (Some(store), Some(content_root)) = (&state_store, &config.content_root) {
+        if let Ok(saved) = store.load_all() {
+            for plan in saved {
+                if plan.state != PlanState::Running && plan.state != PlanState::Recovering {
+                    continue;
+                }
+                let plan_name = plan.plan_name.clone();
+                let instance_id = plan.instance_id.clone();
+                match ws_resolve_plan_path(&config.cwd, Some(&plan_name)) {
+                    Err(_) => continue,
+                    Ok((path, _content_root_resolved)) => {
+                        match load_plan(&path) {
+                            Err(_) => continue,
+                            Ok(compiled) => {
+                                let (id, handle) = plan_manager.start_plan_with_instance(
+                                    compiled,
+                                    instance_id.clone(),
+                                    Some(content_root.clone()),
+                                );
+                                if handle.send_cmd(PlanCmd::Start).await.is_ok() {
+                                    if let Some(ref store_inner) = state_store {
+                                        let _ = store_inner.set_state_by_instance(
+                                            &id,
+                                            PlanState::Recovering,
+                                        );
+                                    }
+                                    running
+                                        .lock()
+                                        .await
+                                        .insert(id, (plan_name, Instant::now()));
                                 }
                             }
-                        }
-                    },
-                }
-            }
-            OrchestratorCmd::List => match list_plans(&config) {
-                Ok(names) => OrchestratorResponse::List(names),
-                Err(e) => OrchestratorResponse::Error(e.to_string()),
-            },
-            OrchestratorCmd::Stop { ref instance_id } => {
-                match InstanceId::parse(instance_id) {
-                    Err(_) => OrchestratorResponse::Error("invalid instance id".to_string()),
-                    Ok(id) => {
-                        if plan_manager.stop_plan(&id).await.is_some() {
-                            OrchestratorResponse::StopAck
-                        } else {
-                            OrchestratorResponse::Error("instance not found".to_string())
                         }
                     }
                 }
             }
-            OrchestratorCmd::Shutdown => {
-                let _ = result_tx.send(OrchestratorResponse::ShutdownAck).await;
-                break;
+        }
+    }
+
+    loop {
+        tokio::select! {
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    None => if pending_run.is_none() { break },
+                    Some(cmd) => match cmd {
+                    OrchestratorCmd::Run { target } => {
+                        match ws_resolve_plan_path(&config.cwd, target.as_deref()) {
+                            Err(e) => {
+                                let _ = result_tx.send(OrchestratorResponse::Error(e.to_string())).await;
+                            }
+                            Ok((path, content_root)) => match load_plan(&path) {
+                                Err(e) => {
+                                    let _ = result_tx.send(OrchestratorResponse::Error(e)).await;
+                                }
+                                Ok(compiled) => {
+                                    let (instance_id, handle) =
+                                        plan_manager.start_plan(compiled.clone(), content_root.clone());
+                                    if let Err(e) = handle.send_cmd(PlanCmd::Start).await {
+                                        let _ = result_tx
+                                            .send(OrchestratorResponse::Error(format!("send Start: {:?}", e)))
+                                            .await;
+                                    } else {
+                                        pending_run = Some(instance_id.clone());
+                                        running
+                                            .lock()
+                                            .await
+                                            .insert(instance_id, (compiled.name.clone(), Instant::now()));
+                                    }
+                                }
+                            },
+                        }
+                    }
+                    OrchestratorCmd::List => {
+                        let response = match list_plans(&config) {
+                            Ok(names) => OrchestratorResponse::List(names),
+                            Err(e) => OrchestratorResponse::Error(e.to_string()),
+                        };
+                        if result_tx.send(response).await.is_err() {
+                            break;
+                        }
+                    }
+                    OrchestratorCmd::Stop { ref instance_id } => {
+                        let response = match InstanceId::parse(instance_id) {
+                            Err(_) => OrchestratorResponse::Error("invalid instance id".to_string()),
+                            Ok(id) => {
+                                running.lock().await.remove(&id);
+                                if plan_manager.stop_plan(&id).await.is_some() {
+                                    OrchestratorResponse::StopAck
+                                } else {
+                                    OrchestratorResponse::Error("instance not found".to_string())
+                                }
+                            }
+                        };
+                        if result_tx.send(response).await.is_err() {
+                            break;
+                        }
+                    }
+                    OrchestratorCmd::Shutdown => {
+                        let _ = result_tx.send(OrchestratorResponse::ShutdownAck).await;
+                        break;
+                    }
+                    },
+                }
             }
-        };
-        if result_tx.send(response).await.is_err() {
-            break;
+            result = plan_manager.join_next() => {
+                if let Some(res) = result {
+                    let _ = plan_manager.record_plan_result(&res);
+                    running.lock().await.remove(&res.instance_id);
+                    if pending_run.as_ref() == Some(&res.instance_id) {
+                        pending_run = None;
+                        if result_tx.send(OrchestratorResponse::Run(res)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            hb = heartbeat_rx.recv() => {
+                if let Some((instance_id, ())) = hb {
+                    let mut guard = running.lock().await;
+                    if let Some(entry) = guard.get_mut(&instance_id) {
+                        entry.1 = Instant::now();
+                    }
+                }
+            }
+            _ = heartbeat_check.tick() => {
+                let now = Instant::now();
+                let threshold = Duration::from_secs(HEARTBEAT_STALE_THRESHOLD_SECS);
+                let stale: Vec<_> = {
+                    let guard = running.lock().await;
+                    guard
+                        .iter()
+                        .filter(|(_, (_, t))| now.saturating_duration_since(*t) > threshold)
+                        .map(|(id, (name, _))| (id.clone(), name.clone()))
+                        .collect()
+                };
+                for (instance_id, plan_name) in stale {
+                    running.lock().await.remove(&instance_id);
+                    let _ = plan_manager.stop_plan(&instance_id).await;
+                    if let Some(ref store) = state_store {
+                        let _ = store.set_state_by_instance(&instance_id, PlanState::Recovering);
+                    }
+                    match ws_resolve_plan_path(&config.cwd, Some(&plan_name)) {
+                        Err(_) => {}
+                        Ok((path, content_root_resolved)) => {
+                            let cr = content_root_resolved.or_else(|| config.content_root.clone());
+                            if let Ok(compiled) = load_plan(&path) {
+                                let (id, handle) = plan_manager
+                                    .start_plan_with_instance(compiled, instance_id.clone(), cr);
+                                if handle.send_cmd(PlanCmd::Start).await.is_ok() {
+                                    running
+                                        .lock()
+                                        .await
+                                        .insert(id, (plan_name, Instant::now()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
