@@ -228,6 +228,58 @@ impl std::fmt::Debug for Handle {
     }
 }
 
+/// Endpoint for a role: either a single agent or a pool (round-robin dispatch).
+/// Plan agent and executor see one endpoint per role; sending uses the picked handle.
+#[derive(Clone)]
+pub enum RoleEndpoint {
+    /// Single agent.
+    Single(Handle),
+    /// Pool of agents; round-robin via shared atomic index.
+    Pool {
+        handles: Vec<Handle>,
+        index: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    },
+}
+
+impl RoleEndpoint {
+    /// Returns a handle to use for the next send (single agent or next pool member).
+    pub fn pick_sender(&self) -> Handle {
+        match self {
+            RoleEndpoint::Single(h) => h.clone(),
+            RoleEndpoint::Pool { handles, index } => {
+                let i = index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let idx = i % handles.len();
+                handles[idx].clone()
+            }
+        }
+    }
+
+    /// Returns the primary agent id for logging (single agent or first pool member).
+    pub fn primary_agent_id(&self) -> AgentId {
+        match self {
+            RoleEndpoint::Single(h) => h.agent_id.clone(),
+            RoleEndpoint::Pool { handles, .. } => {
+                handles.first().map(|h| h.agent_id.clone()).unwrap_or_else(|| {
+                    AgentId::new(PlanId::from_str("????"), "unknown", 0)
+                })
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for RoleEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoleEndpoint::Single(h) => f.debug_tuple("Single").field(&h).finish(),
+            RoleEndpoint::Pool { handles, .. } => {
+                f.debug_struct("Pool")
+                    .field("len", &handles.len())
+                    .finish()
+            }
+        }
+    }
+}
+
 /// Command sent from orchestrator to a plan agent.
 #[derive(Clone, Debug)]
 pub enum PlanCmd {

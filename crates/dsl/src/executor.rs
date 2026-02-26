@@ -359,12 +359,21 @@ impl StepExecutor {
     async fn exec_agent_send(&self, step: &AgentSendStep) -> Result<ContextValue, DslError> {
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
-        let to = render_with_key(&self.ctx, with, "to")?.unwrap_or_else(|| "unknown".to_string());
+        let roles = render_with_key_roles(&self.ctx, with, "to")?;
         let payload = render_with_key(&self.ctx, with, "payload")?.unwrap_or_default();
-        let reply = self.backend.send_to_role(&to, payload).await?;
-        let mut m = IndexMap::new();
-        m.insert("payload".to_string(), ContextValue::String(reply));
-        Ok(ContextValue::Map(m))
+        if roles.len() == 1 {
+            let reply = self.backend.send_to_role(&roles[0], payload).await?;
+            let mut m = IndexMap::new();
+            m.insert("payload".to_string(), ContextValue::String(reply));
+            Ok(ContextValue::Map(m))
+        } else {
+            let mut m = IndexMap::new();
+            for role in &roles {
+                let reply = self.backend.send_to_role(role, payload.clone()).await?;
+                m.insert(role.clone(), ContextValue::String(reply));
+            }
+            Ok(ContextValue::Map(m))
+        }
     }
 
     async fn exec_agent_receive(&self, step: &AgentReceiveStep) -> Result<ContextValue, DslError> {
@@ -686,13 +695,13 @@ fn validate_llm_response(
     Ok(())
 }
 
-/// Returns the agent role for observer logging: AgentSend -> "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn", PromptMerge/LlmComplete -> None.
+/// Returns the agent role for observer logging: AgentSend -> first "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn", PromptMerge/LlmComplete -> None.
 fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
     match &node.inner {
         Step::AgentSend(s) => {
             let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
             let with = s.with.as_ref().unwrap_or(&empty);
-            render_with_key(ctx, with, "to").ok().and_then(|o| o)
+            render_with_key_roles(ctx, with, "to").ok().and_then(|v| v.into_iter().next())
         }
         Step::AgentReceive(s) => s.from.clone(),
         Step::AgentReply(_) => None,
@@ -727,6 +736,51 @@ fn render_with_key(
         expr.parts = TemplateExpr::compile_parts(&expr.raw);
     }
     ctx.render(&expr).map(Some)
+}
+
+/// Renders the "to" key as one or many role names. Value may be a string (template) or a sequence of strings.
+/// Returns a non-empty vec (or vec with "unknown" if missing).
+fn render_with_key_roles(
+    ctx: &StepContext,
+    with: &IndexMap<String, serde_yaml::Value>,
+    key: &str,
+) -> Result<Vec<String>, DslError> {
+    let v = match with.get(key) {
+        Some(v) => v,
+        None => return Ok(vec!["unknown".to_string()]),
+    };
+    if let Some(s) = v.as_str() {
+        let mut expr = TemplateExpr::from_raw(s.to_string());
+        if expr.parts.is_empty() {
+            expr.parts = TemplateExpr::compile_parts(&expr.raw);
+        }
+        let rendered = ctx.render(&expr)?;
+        return Ok(if rendered.is_empty() {
+            vec!["unknown".to_string()]
+        } else {
+            vec![rendered]
+        });
+    }
+    if let Some(seq) = v.as_sequence() {
+        let mut roles = Vec::with_capacity(seq.len());
+        for item in seq {
+            let s = item.as_str().map(String::from).unwrap_or_default();
+            let mut expr = TemplateExpr::from_raw(s);
+            if expr.parts.is_empty() {
+                expr.parts = TemplateExpr::compile_parts(&expr.raw);
+            }
+            roles.push(ctx.render(&expr)?);
+        }
+        return Ok(if roles.is_empty() {
+            vec!["unknown".to_string()]
+        } else {
+            roles
+        });
+    }
+    Err(DslError::Template {
+        expr: key.to_string(),
+        message: "expected string or sequence for 'to'".to_string(),
+    })
 }
 
 /// Renders all keys in "with" except "fn" into an args map (template-rendered strings as ContextValue).

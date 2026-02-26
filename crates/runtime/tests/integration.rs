@@ -171,6 +171,91 @@ steps:
     assert_eq!(result.instance_id, instance_id);
 }
 
+/// Section Q: Plan with one pooled role (coder pool min: 2) runs and completes.
+#[tokio::test]
+async fn plan_with_pooled_role_completes() {
+    let plan_yaml = r#"
+name: pool-test
+goal: "Send to coder pool"
+agents:
+  - name: pm
+  - name: coder
+    pool:
+      min: 2
+      max: 4
+steps:
+  - name: receive-input
+    run: agent.receive
+    from: chat
+    output: user_input
+  - name: send-to-coder
+    run: agent.send
+    with:
+      to: coder
+      payload: "{{ user_input.payload }}"
+    output: coder_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ coder_result.payload }}"
+"#;
+    let raw = parse_str(plan_yaml, None).expect("parse");
+    let loader = FileLoader::new(Path::new("."));
+    let compiled = resolve(raw, &loader).expect("resolve");
+    assert_eq!(compiled.name, "pool-test");
+
+    let mut pm = PlanManager::new();
+    let (instance_id, handle) = pm.start_plan(Arc::new(compiled), None);
+    handle.send_cmd(PlanCmd::Start).await.unwrap();
+    let result = timeout(Duration::from_secs(10), pm.join_next())
+        .await
+        .expect("timeout")
+        .expect("plan should complete");
+    assert_eq!(result.status, PlanStatus::Completed);
+    assert_eq!(result.instance_id, instance_id);
+}
+
+/// Section Q: Plan with send to multiple agents (to: [pm, coder]) completes.
+#[tokio::test]
+async fn plan_send_to_multiple_agents_completes() {
+    let plan_yaml = r#"
+name: multi-send-test
+goal: "Send to both pm and coder"
+agents:
+  - name: pm
+  - name: coder
+steps:
+  - name: receive-input
+    run: agent.receive
+    from: chat
+    output: user_input
+  - name: send-to-both
+    run: agent.send
+    with:
+      to: [pm, coder]
+      payload: "{{ user_input.payload }}"
+    output: both_results
+  - name: done
+    run: agent.reply
+    with:
+      payload: "pm: {{ both_results.pm }}\ncoder: {{ both_results.coder }}"
+"#;
+    let raw = parse_str(plan_yaml, None).expect("parse");
+    let loader = FileLoader::new(Path::new("."));
+    let compiled = resolve(raw, &loader).expect("resolve");
+    assert_eq!(compiled.name, "multi-send-test");
+
+    let mut pm = PlanManager::new();
+    let (instance_id, handle) = pm.start_plan(Arc::new(compiled), None);
+    handle.send_cmd(PlanCmd::Start).await.unwrap();
+    let result = timeout(Duration::from_secs(10), pm.join_next())
+        .await
+        .expect("timeout")
+        .expect("plan should complete");
+    assert_eq!(result.status, PlanStatus::Completed);
+    assert_eq!(result.instance_id, instance_id);
+}
+
 #[tokio::test]
 async fn plan_manager_stop_plan_by_instance_id_yields_stopped_result() {
     let mut pm = PlanManager::new();

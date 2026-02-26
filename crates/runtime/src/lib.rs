@@ -23,5 +23,5 @@ pub use state_store::{PlanStateStore, StateStoreError};
 pub use types::{
     plan_log_dir, plan_status_to_state, AgentId, DummyPlan, DummyStep, Handle, InstanceId, Message,
     MessageKind, ParseInstanceIdError, PlanCmd, PlanId, PlanResult, PlanState, PlanStatus,
-    SavedPlan, StubConstant, StubEcho, TaskId, TaskState, Tool, ToolError,
+    RoleEndpoint, SavedPlan, StubConstant, StubEcho, TaskId, TaskState, Tool, ToolError,
 };

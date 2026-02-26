@@ -17,6 +17,7 @@ use tracing::info;
 use crate::task_log::{replay_from_log_dir, TaskLog};
 use crate::types::{
     AgentId, Handle, InstanceId, Message, MessageKind, PlanCmd, PlanId, PlanResult, PlanStatus,
+    RoleEndpoint,
 };
 
 /// Spec for spawning one agent task. Passed to the spawner so the caller (e.g. mmm binary) can run the real agent loop.
@@ -147,39 +148,59 @@ async fn run_compiled_plan(
     }
 
     let (plan_tx, plan_rx) = mpsc::channel::<Message>(64);
-    let mut handles: HashMap<String, Handle> = HashMap::new();
-    for (i, agent_ref) in body.agents.iter().enumerate() {
+    let mut handles: HashMap<String, RoleEndpoint> = HashMap::new();
+    for agent_ref in body.agents.iter() {
         let role = agent_ref.name.clone();
-        let (tx, rx) = mpsc::channel(32);
-        let agent_id = AgentId::new(plan_id.clone(), role.clone(), (i + 1) as u32);
-        let handle = Handle::new(agent_id.clone(), tx.clone());
-        handles.insert(agent_ref.name.clone(), handle.clone());
+        let n = match &agent_ref.pool {
+            None => 1,
+            Some(p) => {
+                let min = p.min.unwrap_or(1).max(1);
+                let max = p.max.unwrap_or(usize::MAX);
+                min.min(max)
+            }
+        };
+        let mut handles_for_role = Vec::with_capacity(n);
+        for k in 1..=n {
+            let agent_id = AgentId::new(plan_id.clone(), role.clone(), k as u32);
+            let (tx, rx) = mpsc::channel(32);
+            let handle = Handle::new(agent_id.clone(), tx.clone());
+            handles_for_role.push(handle);
 
-        if let Some(spawn) = agent_spawner {
-            let agent_def = body
-                .agent_defs
-                .get(&role)
-                .expect("resolver fills agent_defs for each agent ref");
-            let system_prompt = agent_def.prompts.get("system").cloned();
-            let user_prompt = agent_def
-                .prompts
-                .get("user")
-                .cloned()
-                .unwrap_or_else(|| "{{ payload }}".to_string());
-            let spec = AgentSpawnSpec {
-                agent_id: agent_id.clone(),
-                inbox: rx,
-                reply_tx: plan_tx.clone(),
-                system_prompt,
-                user_prompt,
-                goal: body.goal.clone(),
-                tools_config: agent_def.tools.clone(),
-            };
-            spawn(spec);
-        } else {
-            let plan_tx_clone = plan_tx.clone();
-            tokio::spawn(simulated_agent_loop(agent_id, rx, plan_tx_clone));
+            if let Some(spawn) = agent_spawner {
+                let agent_def = body
+                    .agent_defs
+                    .get(&role)
+                    .expect("resolver fills agent_defs for each agent ref");
+                let system_prompt = agent_def.prompts.get("system").cloned();
+                let user_prompt = agent_def
+                    .prompts
+                    .get("user")
+                    .cloned()
+                    .unwrap_or_else(|| "{{ payload }}".to_string());
+                let spec = AgentSpawnSpec {
+                    agent_id: agent_id.clone(),
+                    inbox: rx,
+                    reply_tx: plan_tx.clone(),
+                    system_prompt,
+                    user_prompt,
+                    goal: body.goal.clone(),
+                    tools_config: agent_def.tools.clone(),
+                };
+                spawn(spec);
+            } else {
+                let plan_tx_clone = plan_tx.clone();
+                tokio::spawn(simulated_agent_loop(agent_id, rx, plan_tx_clone));
+            }
         }
+        let endpoint = if handles_for_role.len() == 1 {
+            RoleEndpoint::Single(handles_for_role.into_iter().next().unwrap())
+        } else {
+            RoleEndpoint::Pool {
+                handles: handles_for_role,
+                index: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }
+        };
+        handles.insert(agent_ref.name.clone(), endpoint);
     }
 
     let pending_reply: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>> =
@@ -294,7 +315,7 @@ async fn run_compiled_plan(
 /// Observer that writes step lifecycle events to the task log (Section H).
 struct TaskLogObserver {
     task_log: TaskLog,
-    handles: HashMap<String, Handle>,
+    handles: HashMap<String, RoleEndpoint>,
     plan_id: PlanId,
 }
 
@@ -302,7 +323,7 @@ impl StepObserver for TaskLogObserver {
     fn step_event(&self, step_id: &str, event: &str, role: Option<&str>) {
         let agent_id = role
             .and_then(|r| self.handles.get(r))
-            .map(|h| h.agent_id.to_string())
+            .map(|e| e.primary_agent_id().to_string())
             .unwrap_or_else(|| format!("plan-{}", self.plan_id));
         if let Err(e) = self.task_log.log_event(step_id, &agent_id, event, None, None, None) {
             tracing::warn!("task log write failed: {}", e);
@@ -311,7 +332,7 @@ impl StepObserver for TaskLogObserver {
 }
 
 struct PlanExecutorBackend {
-    handles: HashMap<String, Handle>,
+    handles: HashMap<String, RoleEndpoint>,
     pending_reply: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
     receive_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<String>>>>,
     reply_value: Arc<std::sync::Mutex<Option<String>>>,
@@ -320,9 +341,10 @@ struct PlanExecutorBackend {
 #[async_trait::async_trait]
 impl ExecutorBackend for PlanExecutorBackend {
     async fn send_to_role(&self, role: &str, payload: String) -> Result<String, mmm_dsl::DslError> {
-        let handle = self.handles.get(role).ok_or_else(|| {
+        let endpoint = self.handles.get(role).ok_or_else(|| {
             mmm_dsl::DslError::Executor(format!("unknown role: {}", role))
         })?;
+        let handle = endpoint.pick_sender();
         let (tx, rx) = oneshot::channel();
         {
             let mut guard = self.pending_reply.lock().await;

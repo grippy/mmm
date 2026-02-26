@@ -122,6 +122,101 @@ async fn executor_runs_three_step_sequence() {
     assert_eq!(payload.as_deref(), Some("ack: hello"));
 }
 
+/// Section Q: agent.send with to: [pm, coder] yields map with both role keys in context.
+#[tokio::test]
+async fn executor_agent_send_to_multiple_roles_returns_map() {
+    struct MultiSendMockBackend {
+        reply_called: Arc<AtomicBool>,
+        reply_payload: std::sync::Mutex<Option<String>>,
+    }
+    #[async_trait::async_trait]
+    impl ExecutorBackend for MultiSendMockBackend {
+        async fn send_to_role(&self, role: &str, _payload: String) -> Result<String, mmm_dsl::DslError> {
+            Ok(format!("reply-{}", role))
+        }
+        async fn receive_from_role(
+            &self,
+            _from: Option<&str>,
+        ) -> Result<String, mmm_dsl::DslError> {
+            Ok("user-msg".to_string())
+        }
+        fn reply(&self, payload: String) {
+            self.reply_called.store(true, Ordering::SeqCst);
+            let mut g = self.reply_payload.lock().unwrap();
+            *g = Some(payload);
+        }
+    }
+    let backend = Arc::new(MultiSendMockBackend {
+        reply_called: Arc::new(AtomicBool::new(false)),
+        reply_payload: std::sync::Mutex::new(None),
+    });
+    let ctx = StepContext::new();
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None);
+
+    let steps = vec![
+        step_node(
+            "receive-input",
+            Some("user_input"),
+            Step::AgentReceive(AgentReceiveStep {
+                from: Some("chat".to_string()),
+            }),
+        ),
+        step_node(
+            "send-to-both",
+            Some("both_results"),
+            Step::AgentSend(AgentSendStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "to".to_string(),
+                        serde_yaml::Value::Sequence(vec![
+                            serde_yaml::Value::String("pm".to_string()),
+                            serde_yaml::Value::String("coder".to_string()),
+                        ]),
+                    );
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ user_input.payload }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String(
+                            "pm: {{ both_results.pm }}\ncoder: {{ both_results.coder }}".to_string(),
+                        ),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+
+    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => {
+            let s = v.as_string();
+            assert!(s.contains("reply-pm"), "expected reply-pm in {:?}", s);
+            assert!(s.contains("reply-coder"), "expected reply-coder in {:?}", s);
+        }
+        _ => panic!("expected Replied, got {:?}", outcome),
+    }
+    assert!(backend.reply_called.load(Ordering::SeqCst));
+    let payload = backend.reply_payload.lock().unwrap().clone();
+    assert_eq!(
+        payload.as_deref(),
+        Some("pm: reply-pm\ncoder: reply-coder")
+    );
+}
+
 /// Mock function registry that returns a fixed map for any call.
 struct MockFnRegistry {
     result: ContextValue,

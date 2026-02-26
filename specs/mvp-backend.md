@@ -357,7 +357,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section Q: Agent pools
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Plan agent spawns **pools** when an agent def has `pool` config; pool exposes a single logical handle with round-robin (or least-busy) dispatch; support sending messages to multiple agents (e.g. broadcast to pool or explicit list of roles).
 
@@ -429,5 +429,5 @@ Backend work that remains after the sectioned build (O through R) is complete. R
 | N | DONE | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |
 | O | DONE | Orchestrator state store + recovery + heartbeats | runtime, workspace | Restart recovers plans; heartbeats |
 | P | DONE | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
-| Q | TODO | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
+| Q | DONE | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
 | R | TODO | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
