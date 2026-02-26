@@ -1,0 +1,104 @@
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+# Note: Cargo.lock should be committed for applications/workspaces
+# Uncomment the line below if you want to ignore it (not recommended for workspaces)
+# Cargo.lock
+
+# Node.js / TypeScript / UI
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+dist/
+dist-ssr/
+*.local
+.npm
+.eslintcache
+.node_repl_history
+
+# IDE / Editor
+.idea/
+*.swp
+*.swo
+*~
+# VSCode - keep extensions.json and settings.json (they're in the repo)
+# .vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+*.code-workspace
+
+# OS
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Docker
+.docker/
+docker-compose.override.yml
+
+# Logs
+*.log
+logs/
+*.log.*
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Certificates / Keys
+*.pem
+*.key
+*.crt
+*.cert
+certs/
+*.p12
+*.pfx
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
+*.old
+tmp/
+temp/
+
+# Build artifacts
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+
+# Coverage
+coverage/
+*.gcda
+*.gcno
+*.gcov
+.nyc_output/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Misc
+*.orig
+*.rej
+.cache/
+
+# Data directory
+.data/
+
+# Environment variables
+.env.private
+.env.local

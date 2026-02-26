@@ -1,0 +1,6 @@
+# MMM workspace config
+defaults:
+  timeouts:
+    llm: 60s
+    shell: 120s
+    agent_send: 300s

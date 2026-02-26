@@ -1,0 +1,23 @@
+[package]
+name = "mmm-runtime"
+version = "0.1.0"
+edition = "2024"
+description = "Orchestrator, Plan agent, Handle, Message, registry, spawn/pool"
+
+[dependencies]
+async-trait = "0.1"
+chrono = "0.4"
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread", "time"] }
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+mmm-dsl = { path = "../dsl" }
+mmm-workspace = { path = "../workspace" }
+
+[dev-dependencies]
+indexmap = "2"
+mmm-agent = { path = "../agent" }
+tempfile = "3"

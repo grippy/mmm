@@ -1,0 +1,47 @@
+# MMM (Magical Maker Machine) Project Development Rules
+
+## Project Overview
+
+MMM is a Rust TUI/CLI Agentic Orchestrator. This document defines project-wide development conventions and guidelines.
+
+## Rust Style Guidelines
+
+- Use Rust edition 2024
+- Use rust async/await syntax
+- Follow Rust best practices and keep code simple
+- Favor functional style but imperative works too
+- All public APIs must be documented with doc comments
+- Skip rust examples in doc comments
+
+## Code Documentation
+
+- All public functions, types, and modules must have doc comments
+- Include usage examples in doc comments
+- Use `///` for public API documentation
+- Use `//!` for module-level documentation
+
+## Testing
+
+- All crates must have `crates/<crate-name>/tests/` directories
+- All tests should be written using the `#[test]` attribute
+- Test files should end with `_test.rs`
+- Integration tests go in `crates/<crate-name>/tests/integration.rs`
+- Test all public APIs
+
+## Workspace Dependencies
+
+- All dependencies are centralized in root `Cargo.toml` `[workspace.dependencies]`
+- Individual crates reference workspace dependencies using `workspace = true`
+- No direct dependency declarations in crate `Cargo.toml` files
+
+## Documentation Files
+
+- Use emojis sparingly in documentation (only where they add value)
+- All README.md files should have meaningful content
+- All .cursorrules files should have meaningful content
+- Reference architecture documentation in relevant files
+
+## Related Documentation
+
+- [Architecture Documentation](specs/architecture.md) - Overall system architecture
+

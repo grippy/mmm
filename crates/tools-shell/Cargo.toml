@@ -1,0 +1,10 @@
+[package]
+name = "mmm-tools-shell"
+version = "0.1.0"
+edition = "2024"
+description = "Shell tool: tokio process, stream/collect stdout/stderr"
+
+[dependencies]
+async-trait = "0.1"
+mmm-runtime = { path = "../runtime" }
+tokio = { version = "1", features = ["process", "time"] }

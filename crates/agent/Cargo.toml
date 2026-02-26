@@ -1,0 +1,14 @@
+[package]
+name = "mmm-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Agent loop: receive, prompt, tools, reply"
+
+[dependencies]
+async-trait = "0.1"
+mmm-dsl = { path = "../dsl" }
+mmm-runtime = { path = "../runtime" }
+tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread"] }
+tracing = "0.1"
+
+[dev-dependencies]

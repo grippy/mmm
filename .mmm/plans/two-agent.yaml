@@ -1,0 +1,21 @@
+# Section F: pm sends to coder; coder (stub tool) replies; plan completes.
+name: two-agent
+goal: "PM delegates to coder, coder replies"
+agents:
+  - name: pm
+  - name: coder
+steps:
+  - name: receive-input
+    run: agent.receive
+    from: chat
+    output: user_input
+  - name: delegate-to-coder
+    run: agent.send
+    with:
+      to: coder
+      payload: "{{ user_input.payload }}"
+    output: coder_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ coder_result.payload }}"

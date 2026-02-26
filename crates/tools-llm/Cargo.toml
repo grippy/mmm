@@ -1,0 +1,16 @@
+[package]
+name = "mmm-tools-llm"
+version = "0.1.0"
+edition = "2024"
+description = "LLM tool: HTTP client, prompt assembly, completion"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+mmm-runtime = { path = "../runtime" }
+reqwest = { version = "0.12", features = ["json"] }
+serde_json = "1"
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

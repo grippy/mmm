@@ -1,0 +1,20 @@
+name: minimal
+goal: "Run receive -> send -> reply (Section E)"
+agents:
+  - name: chat
+  - name: pm
+steps:
+  - name: receive-input
+    run: agent.receive
+    from: chat
+    output: user_input
+  - name: plan-tasks
+    run: agent.send
+    with:
+      to: pm
+      payload: "{{ user_input.payload }}"
+    output: pm_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ pm_result.payload }}"

@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dsl",
+    "crates/workspace",
+    "crates/runtime",
+    "crates/tools-llm",
+    "crates/tools-shell",
+    "crates/agent",
+    "crates/mmm",
+]

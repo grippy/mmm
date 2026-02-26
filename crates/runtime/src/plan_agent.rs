@@ -1,0 +1,348 @@
+//! Plan agent: runs compiled plan via DSL executor, spawns agent loops via caller-provided spawner.
+//! See specs/architecture.md and specs/mvp-backend.md Section E/F/G/H.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use mmm_dsl::{
+    CompiledBody, CompiledDefinition, ContextValue, DefinitionKind, ExecutorBackend, ExecutorOutcome,
+    StepContext, StepExecutor, StepObserver, StepState,
+};
+use tokio::sync::{mpsc, oneshot};
+use tracing::info;
+
+use crate::task_log::{replay_from_log_dir, TaskLog};
+use crate::types::{
+    AgentId, Handle, InstanceId, Message, MessageKind, PlanCmd, PlanId, PlanResult, PlanStatus,
+};
+
+/// Spec for spawning one agent task. Passed to the spawner so the caller (e.g. mmm binary) can run the real agent loop.
+pub struct AgentSpawnSpec {
+    pub agent_id: AgentId,
+    pub inbox: mpsc::Receiver<Message>,
+    pub reply_tx: mpsc::Sender<Message>,
+    pub system_prompt: Option<String>,
+    pub user_prompt: String,
+    pub goal: Option<String>,
+    /// Tools config from agent definition (e.g. "llm": {}, "shell": {}). Spawner builds `Vec<Arc<dyn Tool>>` from this.
+    pub tools_config: IndexMap<String, serde_yaml::Value>,
+}
+
+/// Spawner called once per agent; typically spawns `mmm_agent::run_agent_loop` with the spec.
+pub type AgentSpawner = Arc<dyn Fn(AgentSpawnSpec) + Send + Sync>;
+
+/// Runs the plan agent: receives PlanCmd, on Start runs the DSL executor.
+/// If `agent_spawner` is Some, each agent is spawned via it (real agent loop); otherwise simulated echo agents are used.
+/// If `content_root` is Some, task log is written and recovery from existing tasks.log is supported.
+pub async fn run_plan_agent(
+    compiled: Arc<CompiledDefinition>,
+    instance_id: InstanceId,
+    mut cmd_rx: mpsc::Receiver<PlanCmd>,
+    agent_spawner: Option<AgentSpawner>,
+    content_root: Option<std::path::PathBuf>,
+) -> PlanResult {
+    let plan_id = PlanId::from_plan_name(&compiled.name);
+    info!(
+        "plan agent started: {} (plan_id: {}, instance: {})",
+        compiled.name, plan_id, instance_id
+    );
+
+    if compiled.kind != DefinitionKind::Plan {
+        return PlanResult {
+            plan_id,
+            instance_id,
+            status: PlanStatus::Failed,
+        };
+    }
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        match cmd {
+            PlanCmd::Start => {
+                let result = run_compiled_plan(
+                    &plan_id,
+                    &instance_id,
+                    &compiled,
+                    agent_spawner.as_ref(),
+                    content_root.as_deref(),
+                )
+                .await;
+                return result;
+            }
+            PlanCmd::Stop => {
+                info!("plan {} stopped", plan_id);
+                return PlanResult {
+                    plan_id,
+                    instance_id: instance_id.clone(),
+                    status: PlanStatus::Stopped,
+                };
+            }
+            PlanCmd::Pause => {}
+        }
+    }
+
+    PlanResult {
+        plan_id,
+        instance_id,
+        status: PlanStatus::Stopped,
+    }
+}
+
+async fn run_compiled_plan(
+    plan_id: &PlanId,
+    instance_id: &InstanceId,
+    compiled: &CompiledDefinition,
+    agent_spawner: Option<&AgentSpawner>,
+    content_root: Option<&Path>,
+) -> PlanResult {
+    let body = match &compiled.body {
+        CompiledBody::Plan(p) => p,
+        _ => {
+            return PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Failed,
+            };
+        }
+    };
+
+    let steps = &body.steps;
+    if steps.is_empty() {
+        info!("plan {} has no steps; completing", plan_id);
+        return PlanResult {
+            plan_id: plan_id.clone(),
+            instance_id: instance_id.clone(),
+            status: PlanStatus::Completed,
+        };
+    }
+
+    let (plan_tx, plan_rx) = mpsc::channel::<Message>(64);
+    let mut handles: HashMap<String, Handle> = HashMap::new();
+    for (i, agent_ref) in body.agents.iter().enumerate() {
+        let role = agent_ref.name.clone();
+        let (tx, rx) = mpsc::channel(32);
+        let agent_id = AgentId::new(plan_id.clone(), role.clone(), (i + 1) as u32);
+        let handle = Handle::new(agent_id.clone(), tx.clone());
+        handles.insert(agent_ref.name.clone(), handle.clone());
+
+        if let Some(spawn) = agent_spawner {
+            let agent_def = body
+                .agent_defs
+                .get(&role)
+                .expect("resolver fills agent_defs for each agent ref");
+            let system_prompt = agent_def.prompts.get("system").cloned();
+            let user_prompt = agent_def
+                .prompts
+                .get("user")
+                .cloned()
+                .unwrap_or_else(|| "{{ payload }}".to_string());
+            let spec = AgentSpawnSpec {
+                agent_id: agent_id.clone(),
+                inbox: rx,
+                reply_tx: plan_tx.clone(),
+                system_prompt,
+                user_prompt,
+                goal: body.goal.clone(),
+                tools_config: agent_def.tools.clone(),
+            };
+            spawn(spec);
+        } else {
+            let plan_tx_clone = plan_tx.clone();
+            tokio::spawn(simulated_agent_loop(agent_id, rx, plan_tx_clone));
+        }
+    }
+
+    let pending_reply: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>> =
+        Arc::new(tokio::sync::Mutex::new(None));
+    tokio::spawn(reply_loop(plan_rx, pending_reply.clone()));
+
+    let (receive_tx, receive_rx) = mpsc::channel::<String>(8);
+    let handles_for_observer = handles.clone();
+    let backend = Arc::new(PlanExecutorBackend {
+        handles,
+        pending_reply,
+        receive_rx: Arc::new(tokio::sync::Mutex::new(Some(receive_rx))),
+        reply_value: Arc::new(std::sync::Mutex::new(None)),
+    });
+
+    let _ = receive_tx.send("hello from chat".to_string()).await;
+    drop(receive_tx);
+
+    let mut ctx = StepContext::new();
+    if let Some(ref goal) = body.goal {
+        ctx.set("goal", ContextValue::String(goal.clone()));
+    }
+    let mut executor = StepExecutor::new(ctx, backend);
+
+    let (initial_states, observer): (
+        Option<HashMap<String, StepState>>,
+        Option<Box<dyn StepObserver>>,
+    ) = if let Some(root) = content_root {
+        let task_log = TaskLog::new(root, plan_id.clone(), instance_id.clone());
+        let log_dir = crate::types::plan_log_dir(root, plan_id, instance_id);
+        let initial_states = if log_dir.join("tasks.log").exists() || log_dir.join("state.json").exists() {
+            replay_from_log_dir(&log_dir)
+                .ok()
+                .map(|task_states| {
+                    task_states
+                        .into_iter()
+                        .map(|(task_id, state)| {
+                            let step_state = match state {
+                                crate::types::TaskState::Completed => StepState::Completed,
+                                _ => StepState::Created,
+                            };
+                            (task_id.as_ref().to_string(), step_state)
+                        })
+                        .collect()
+                })
+        } else {
+            None
+        };
+        let obs: Box<dyn StepObserver> = Box::new(TaskLogObserver {
+            task_log,
+            handles: handles_for_observer,
+            plan_id: plan_id.clone(),
+        });
+        (initial_states, Some(obs))
+    } else {
+        (None, None)
+    };
+
+    let outcome = executor
+        .run(steps, initial_states, observer.as_deref())
+        .await;
+
+    match outcome {
+        Ok(ExecutorOutcome::Replied(_)) => {
+            info!("plan {} completed: agent.reply reached", plan_id);
+            PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Completed,
+            }
+        }
+        Ok(ExecutorOutcome::Aborted(reason)) => {
+            info!("plan {} aborted: {}", plan_id, reason);
+            PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Failed,
+            }
+        }
+        Ok(ExecutorOutcome::Failed(e)) => {
+            info!("plan {} failed: {:?}", plan_id, e);
+            PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Failed,
+            }
+        }
+        Err(e) => {
+            info!("plan {} error: {:?}", plan_id, e);
+            PlanResult {
+                plan_id: plan_id.clone(),
+                instance_id: instance_id.clone(),
+                status: PlanStatus::Failed,
+            }
+        }
+    }
+}
+
+/// Observer that writes step lifecycle events to the task log (Section H).
+struct TaskLogObserver {
+    task_log: TaskLog,
+    handles: HashMap<String, Handle>,
+    plan_id: PlanId,
+}
+
+impl StepObserver for TaskLogObserver {
+    fn step_event(&self, step_id: &str, event: &str, role: Option<&str>) {
+        let agent_id = role
+            .and_then(|r| self.handles.get(r))
+            .map(|h| h.agent_id.to_string())
+            .unwrap_or_else(|| format!("plan-{}", self.plan_id));
+        if let Err(e) = self.task_log.log_event(step_id, &agent_id, event, None, None, None) {
+            tracing::warn!("task log write failed: {}", e);
+        }
+    }
+}
+
+struct PlanExecutorBackend {
+    handles: HashMap<String, Handle>,
+    pending_reply: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
+    receive_rx: Arc<tokio::sync::Mutex<Option<mpsc::Receiver<String>>>>,
+    reply_value: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ExecutorBackend for PlanExecutorBackend {
+    async fn send_to_role(&self, role: &str, payload: String) -> Result<String, mmm_dsl::DslError> {
+        let handle = self.handles.get(role).ok_or_else(|| {
+            mmm_dsl::DslError::Executor(format!("unknown role: {}", role))
+        })?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self.pending_reply.lock().await;
+            *guard = Some(tx);
+        }
+        let msg = Message::new(handle.agent_id.clone(), MessageKind::Task, payload.clone());
+        handle.send(msg).await.map_err(|_| {
+            mmm_dsl::DslError::Executor("send to agent failed".to_string())
+        })?;
+        let reply = rx.await.map_err(|_| {
+            mmm_dsl::DslError::Executor("reply channel closed".to_string())
+        })?;
+        Ok(reply)
+    }
+
+    async fn receive_from_role(
+        &self,
+        _from: Option<&str>,
+    ) -> Result<String, mmm_dsl::DslError> {
+        let mut guard = self.receive_rx.lock().await;
+        let mut rx = guard.take().ok_or_else(|| {
+            mmm_dsl::DslError::Executor("receive channel closed".to_string())
+        })?;
+        drop(guard);
+        rx.recv()
+            .await
+            .ok_or_else(|| mmm_dsl::DslError::Executor("receive channel closed".to_string()))
+    }
+
+    fn reply(&self, payload: String) {
+        let mut guard = self.reply_value.lock().unwrap();
+        *guard = Some(payload);
+    }
+}
+
+async fn reply_loop(
+    mut plan_rx: mpsc::Receiver<Message>,
+    pending_reply: Arc<tokio::sync::Mutex<Option<oneshot::Sender<String>>>>,
+) {
+    while let Some(msg) = plan_rx.recv().await {
+        info!("plan received reply from {}", msg.from);
+        let mut guard = pending_reply.lock().await;
+        if let Some(tx) = guard.take() {
+            let _ = tx.send(msg.payload);
+        }
+    }
+}
+
+async fn simulated_agent_loop(
+    agent_id: AgentId,
+    mut inbox: mpsc::Receiver<Message>,
+    reply_tx: mpsc::Sender<Message>,
+) {
+    while let Some(msg) = inbox.recv().await {
+        info!("agent {} received from {}", agent_id, msg.from);
+        let reply = Message::new(
+            agent_id.clone(),
+            MessageKind::Result,
+            format!("ack: {}", msg.payload),
+        )
+        .with_correlation_id(msg.id);
+        let _ = reply_tx.send(reply).await;
+        info!("agent {} replied", agent_id);
+    }
+}
