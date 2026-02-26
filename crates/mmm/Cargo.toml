@@ -9,6 +9,7 @@ name = "mmm"
 path = "src/main.rs"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 indexmap = "2"
 mmm-agent = { path = "../agent" }
 mmm-dsl = { path = "../dsl" }
@@ -20,3 +21,10 @@ serde_yaml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+mmm-agent = { path = "../agent" }
+mmm-dsl = { path = "../dsl" }
+mmm-runtime = { path = "../runtime" }
+mmm-workspace = { path = "../workspace" }
+tempfile = "3"

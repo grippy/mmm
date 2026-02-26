@@ -1,12 +1,13 @@
 //! MMM (Magical Maker Machine) — CLI/TUI entrypoint.
 //! See specs/architecture.md and specs/repo-layout.md.
-//! Section G: load plan, run with real agent loop and LLM/shell tools.
+//! Section I: end-to-end backend with CLI (run, list), plan-by-name, task log.
 
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use clap::{Parser, Subcommand};
 use indexmap::IndexMap;
 use mmm_agent::{run_agent_loop, AgentLoopConfig, StubEcho};
 use mmm_dsl::{parse_file, resolve, CompiledDefinition, DefinitionKind, FileLoader};
@@ -19,38 +20,102 @@ use mmm_workspace::{
 use tokio::time::{timeout, Duration as TokioDuration};
 use tracing::info;
 
-fn plan_path_from_args() -> Option<PathBuf> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() >= 2 {
-        let p = PathBuf::from(&args[1]);
-        if p.exists() {
-            return Some(p);
-        }
-        if args[1] == "run" && args.len() >= 3 {
-            let p = PathBuf::from(&args[2]);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-    }
-    None
+#[derive(Parser)]
+#[command(name = "mmm")]
+#[command(about = "MMM (Magical Maker Machine) — agentic orchestrator")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn default_plan_path() -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    let ws = resolve_current_workspace(&cwd)?;
-    let content = workspace_content_root(&ws);
-    let plans_dir = content.join("plans");
-    if plans_dir.is_dir() {
-        let mut entries: Vec<_> = std::fs::read_dir(&plans_dir)
-            .ok()?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().map_or(false, |ext| ext == "yaml" || ext == "yml"))
-            .collect();
-        entries.sort_by_key(|e| e.path());
-        return entries.first().map(|e| e.path());
+#[derive(Subcommand)]
+enum Command {
+    /// Run a plan by name (from workspace/plans/) or by path.
+    Run {
+        /// Plan name (e.g. minimal) or path (e.g. path/to/plan.yaml).
+        #[arg(default_value = None)]
+        target: Option<String>,
+    },
+    /// List plan names in the current workspace.
+    List,
+}
+
+/// Resolves plan path and content_root for logging.
+/// For plan name: requires workspace; path = workspace/plans/<name>.yaml (.yml fallback).
+/// For path: loads from path; content_root = current workspace if cwd is in one.
+fn resolve_plan_path(
+    cwd: &Path,
+    target: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let workspace = resolve_current_workspace(cwd);
+    let content_root = workspace.as_ref().map(|ws| workspace_content_root(ws));
+
+    let target = match target {
+        Some(t) => t,
+        None => {
+            return Err(
+                "missing plan name or path. Usage: mmm run <plan-name>  or  mmm run path/to/plan.yaml"
+                    .to_string(),
+            );
+        }
+    };
+
+    let looks_like_path = target.contains(std::path::MAIN_SEPARATOR)
+        || target.contains('/')
+        || target.contains('\\');
+    let path_buf = PathBuf::from(target);
+    let is_existing_file = path_buf.is_file();
+
+    if looks_like_path || is_existing_file {
+        if !path_buf.exists() {
+            return Err(format!("plan file not found: {}", path_buf.display()));
+        }
+        if !path_buf.is_file() {
+            return Err(format!("not a file: {}", path_buf.display()));
+        }
+        return Ok((path_buf, content_root));
     }
-    None
+
+    let ws = workspace.ok_or_else(|| {
+        "no workspace (run from a directory with .mmm, or use: mmm run path/to/plan.yaml)"
+            .to_string()
+    })?;
+    let root = workspace_content_root(&ws);
+    let plans_dir = root.join("plans");
+    let yaml = plans_dir.join(target).with_extension("yaml");
+    let yml = plans_dir.join(target).with_extension("yml");
+    if yaml.is_file() {
+        return Ok((yaml, Some(root)));
+    }
+    if yml.is_file() {
+        return Ok((yml, Some(root)));
+    }
+    Err(format!(
+        "plan not found: {} (looked in {}/plans/)",
+        target,
+        root.display()
+    ))
+}
+
+/// Lists plan names (stems) in workspace/plans/ (.yaml and .yml).
+fn list_plan_names(workspace_root: &Path) -> Result<Vec<String>, String> {
+    let content = workspace_content_root(workspace_root);
+    let plans_dir = content.join("plans");
+    if !plans_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&plans_dir)
+        .map_err(|e| format!("failed to read plans dir: {}", e))?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.path()
+                .extension()
+                .map_or(false, |ext| ext == "yaml" || ext == "yml")
+        })
+        .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 /// Builds a list of tools from agent tools_config. Falls back to empty so caller can use StubEcho.
@@ -126,81 +191,118 @@ async fn main() {
         )
         .init();
 
-    info!("MMM — Magical Maker Machine (Section G: agent loop + LLM/shell tools)");
-
-    let global = resolve_global_dir();
-    info!("global: {:?}", global);
-
+    let cli = Cli::parse();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(ws) = resolve_current_workspace(&cwd) {
-        info!("workspace: {:?}", ws);
-        if load_config(&workspace_content_root(&ws)).is_some() {
-            info!("config loaded from workspace");
+    let workspace = resolve_current_workspace(&cwd);
+
+    match &cli.command {
+        Command::List => {
+            info!("MMM — Magical Maker Machine (Section I: end-to-end backend)");
+            let global = resolve_global_dir();
+            info!("global: {:?}", global);
+            if let Some(ref ws) = workspace {
+                info!("workspace: {:?}", ws);
+                if load_config(&workspace_content_root(ws)).is_some() {
+                    info!("config loaded from workspace");
+                }
+            } else {
+                info!("no workspace");
+            }
+            let ws = workspace.ok_or_else(|| {
+                "no workspace (run from a directory with .mmm)".to_string()
+            });
+            let ws = match ws {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            };
+            let names = match list_plan_names(&ws) {
+                Ok(n) => n,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            };
+            for name in names {
+                println!("{}", name);
+            }
+            return;
+        }
+        Command::Run { target } => {
+            info!("MMM — Magical Maker Machine (Section I: end-to-end backend)");
+            let global = resolve_global_dir();
+            info!("global: {:?}", global);
+            if let Some(ref ws) = workspace {
+                info!("workspace: {:?}", ws);
+                if load_config(&workspace_content_root(ws)).is_some() {
+                    info!("config loaded from workspace");
+                }
+            } else {
+                info!("no workspace");
+            }
+            let (path, content_root) = match resolve_plan_path(&cwd, target.as_deref()) {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            info!("loading plan from {:?}", path);
+            let compiled = match load_plan(&path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Failed to load plan: {}", e);
+                    std::process::exit(1);
+                }
+            };
+
+            let content_root_for_spawner = content_root.clone();
+            let agent_spawner = Arc::new(move |spec: AgentSpawnSpec| {
+                let built = build_tools(
+                    &spec.tools_config,
+                    spec.system_prompt.as_deref(),
+                    content_root_for_spawner.as_deref(),
+                );
+                let tools: Vec<Arc<dyn Tool>> = if built.is_empty() {
+                    vec![Arc::new(StubEcho)]
+                } else {
+                    built
+                };
+                let config = AgentLoopConfig {
+                    agent_id: spec.agent_id,
+                    inbox: spec.inbox,
+                    reply_tx: spec.reply_tx,
+                    system_prompt: spec.system_prompt,
+                    user_prompt: spec.user_prompt,
+                    tools,
+                    goal: spec.goal,
+                };
+                tokio::spawn(run_agent_loop(config));
+            });
+            let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
+            let (instance_id, handle) = plan_manager.start_plan(compiled, content_root);
+            info!(
+                "plan:{} instance:{} status:{}",
+                handle.plan_id,
+                instance_id,
+                "Started",
+            );
+            handle.send_cmd(PlanCmd::Start).await.expect("send Start");
+
+            let result = timeout(TokioDuration::from_secs(30), plan_manager.join_next())
+                .await
+                .expect("timeout waiting for plan result")
+                .expect("plan should complete");
+
+            info!(
+                "plan:{} instance:{} status:{:?}",
+                result.plan_id,
+                result.instance_id,
+                result.status
+            );
         }
     }
-
-    let plan_path = plan_path_from_args().or_else(default_plan_path);
-    let path = match plan_path {
-        Some(p) => p,
-        None => {
-            eprintln!("Usage: mmm [path/to/plan.yaml]  or  mmm run <path>");
-            eprintln!("Or place a plan in workspace plans/ directory.");
-            std::process::exit(1);
-        }
-    };
-
-    info!("loading plan from {:?}", path);
-    let compiled = match load_plan(&path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("Failed to load plan: {}", e);
-            std::process::exit(1);
-        }
-    };
-
-    let content_root = resolve_current_workspace(&cwd).map(|ws| workspace_content_root(&ws));
-    let content_root_for_spawner = content_root.clone();
-    let agent_spawner = Arc::new(move |spec: AgentSpawnSpec| {
-        let built = build_tools(
-            &spec.tools_config,
-            spec.system_prompt.as_deref(),
-            content_root_for_spawner.as_deref(),
-        );
-        let tools: Vec<Arc<dyn Tool>> = if built.is_empty() {
-            vec![Arc::new(StubEcho)]
-        } else {
-            built
-        };
-        let config = AgentLoopConfig {
-            agent_id: spec.agent_id,
-            inbox: spec.inbox,
-            reply_tx: spec.reply_tx,
-            system_prompt: spec.system_prompt,
-            user_prompt: spec.user_prompt,
-            tools,
-            goal: spec.goal,
-        };
-        tokio::spawn(run_agent_loop(config));
-    });
-    let mut plan_manager = PlanManager::with_agent_spawner(agent_spawner);
-    let (instance_id, handle) = plan_manager.start_plan(compiled, content_root);
-    info!(
-        "plan:{} instance:{} status:{}",
-        handle.plan_id,
-        instance_id,
-        "Started",
-    );
-    handle.send_cmd(PlanCmd::Start).await.expect("send Start");
-
-    let result = timeout(TokioDuration::from_secs(30), plan_manager.join_next())
-        .await
-        .expect("timeout waiting for plan result")
-        .expect("plan should complete");
-
-    info!(
-        "plan:{} instance:{} status:{:?}",
-        result.plan_id,
-        result.instance_id,
-        result.status
-    );
 }

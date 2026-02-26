@@ -873,6 +873,7 @@ dependencies = [
 name = "mmm"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "indexmap",
  "mmm-agent",
  "mmm-dsl",
@@ -881,6 +882,7 @@ dependencies = [
  "mmm-tools-shell",
  "mmm-workspace",
  "serde_yaml",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
