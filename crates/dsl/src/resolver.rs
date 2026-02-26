@@ -426,3 +426,51 @@ fn compile_definition(
     })
 }
 
+/// Outcome of resolving a YAML string (for dsl.resolve built-in). Always returned; errors are in the `errors` field.
+#[derive(Debug, Clone)]
+pub struct ResolveOutcome {
+    pub name: String,
+    pub kind: String,
+    pub suggested_path: String,
+    pub errors: Vec<String>,
+}
+
+/// Resolves a YAML definition string with the given loader. Returns a ResolveOutcome with name, kind, suggested_path, and any errors.
+pub fn resolve_yaml_string(src: &str, loader: &impl Loader) -> ResolveOutcome {
+    let raw = match crate::parser::parse_str(src, None) {
+        Ok(r) => r,
+        Err(e) => {
+            return ResolveOutcome {
+                name: String::new(),
+                kind: String::new(),
+                suggested_path: String::new(),
+                errors: vec![e.to_string()],
+            }
+        }
+    };
+    match resolve(raw.clone(), loader) {
+        Ok(compiled) => ResolveOutcome {
+            name: compiled.name.clone(),
+            kind: format!("{:?}", compiled.kind),
+            suggested_path: suggested_path_for(&compiled),
+            errors: vec![],
+        },
+        Err(errors) => ResolveOutcome {
+            name: raw.name,
+            kind: format!("{:?}", raw.kind),
+            suggested_path: String::new(),
+            errors: errors.into_iter().map(|e| e.to_string()).collect(),
+        },
+    }
+}
+
+fn suggested_path_for(compiled: &CompiledDefinition) -> String {
+    let name = &compiled.name;
+    match compiled.kind {
+        DefinitionKind::Plan => format!("plans/{}.yaml", name),
+        DefinitionKind::Agent => format!("agents/{}.yaml", name),
+        DefinitionKind::Function => format!("functions/{}.yaml", name),
+        DefinitionKind::Library => format!("lib/{}.yaml", name),
+    }
+}
+

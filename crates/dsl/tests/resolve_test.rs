@@ -1,6 +1,8 @@
 //! Tests for resolving plans: no imports, and one import with mock loader.
 
-use mmm_dsl::{resolve, DefinitionKind, ImportSource, Loader, RawDefinition};
+use mmm_dsl::{
+    resolve, resolve_yaml_string, DefinitionKind, FileLoader, ImportSource, Loader, RawDefinition,
+};
 
 /// Loader that returns a fixed library for a specific path (for testing).
 struct MockLoader {
@@ -97,4 +99,24 @@ steps:
         _ => panic!("expected Plan body"),
     };
     assert!(body.steps.len() >= 2, "UseSequence should be expanded into at least 2 steps");
+}
+
+#[test]
+fn resolve_yaml_string_returns_outcome_with_name_and_suggested_path() {
+    let yaml = r#"
+name: my-plan
+goal: "test"
+agents: []
+steps:
+  - name: done
+    run: agent.reply
+    with:
+      payload: "ok"
+"#;
+    let loader = FileLoader::new(std::path::Path::new("."));
+    let outcome = resolve_yaml_string(yaml, &loader);
+    assert_eq!(outcome.name, "my-plan");
+    assert!(!outcome.kind.is_empty());
+    assert!(outcome.suggested_path.contains("my-plan"));
+    assert!(outcome.errors.is_empty(), "expected no errors: {:?}", outcome.errors);
 }

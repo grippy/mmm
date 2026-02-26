@@ -1,5 +1,5 @@
 //! Async step executor for compiled plan steps (DAG order).
-//! See specs/dsl-spec.md and specs/mvp-backend.md Section E.
+//! See specs/dsl-spec.md and specs/mvp-backend.md Section E/L.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,10 +8,22 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AgentReceiveStep, AgentReplyStep, AgentSendStep, Step, StepNode, TemplateExpr,
+    AgentReceiveStep, AgentReplyStep, AgentSendStep, FnCallStep, Step, StepNode, TemplateExpr,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
+
+/// Registry for built-in functions callable via fn.call steps (e.g. workspace.snapshot, dsl.resolve).
+/// Implemented by the runtime and passed into the executor.
+#[async_trait]
+pub trait FunctionRegistry: Send + Sync {
+    /// Invoke a function by name with template-rendered args. Returns the result to store in context.
+    async fn call(
+        &self,
+        name: &str,
+        args: IndexMap<String, ContextValue>,
+    ) -> Result<ContextValue, DslError>;
+}
 
 /// Backend for executor I/O: send to agent, receive from agent, reply.
 /// Implemented by the runtime (plan agent) so that the dsl crate does not depend on runtime types.
@@ -106,12 +118,22 @@ pub enum StepState {
 pub struct StepExecutor {
     pub ctx: StepContext,
     backend: Arc<dyn ExecutorBackend>,
+    fn_registry: Option<Arc<dyn FunctionRegistry>>,
 }
 
 impl StepExecutor {
     /// Creates an executor with the given context and backend.
-    pub fn new(ctx: StepContext, backend: Arc<dyn ExecutorBackend>) -> Self {
-        StepExecutor { ctx, backend }
+    /// If `fn_registry` is provided, fn.call steps will invoke it; otherwise they error.
+    pub fn new(
+        ctx: StepContext,
+        backend: Arc<dyn ExecutorBackend>,
+        fn_registry: Option<Arc<dyn FunctionRegistry>>,
+    ) -> Self {
+        StepExecutor {
+            ctx,
+            backend,
+            fn_registry,
+        }
     }
 
     /// Runs all steps in DAG order (ready set). Returns when agent.reply is reached or an error.
@@ -228,6 +250,7 @@ impl StepExecutor {
             Step::AgentSend(s) => (self.exec_agent_send(s).await?, false),
             Step::AgentReceive(s) => (self.exec_agent_receive(s).await?, false),
             Step::AgentReply(s) => (self.exec_agent_reply(s)?, true),
+            Step::FnCall(s) => (self.exec_fn_call(s).await?, false),
             _ => {
                 return Err(DslError::UnimplementedStep(format!("{:?}", node.inner)));
             }
@@ -270,9 +293,31 @@ impl StepExecutor {
         self.backend.reply(payload.clone());
         Ok(ContextValue::String(payload))
     }
+
+    async fn exec_fn_call(&self, step: &FnCallStep) -> Result<ContextValue, DslError> {
+        let registry = self
+            .fn_registry
+            .as_ref()
+            .ok_or_else(|| DslError::Executor("fn.call requires a function registry".to_string()))?;
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let name = render_with_key(&self.ctx, with, "fn")?
+            .ok_or_else(|| DslError::Executor("fn.call step must specify 'fn' in with".to_string()))?;
+        let args = render_with_to_args(&self.ctx, with)?;
+        registry
+            .call(&name, args)
+            .await
+            .map_err(|e| match &e {
+                DslError::UnknownFunction(_) => e,
+                _ => DslError::FunctionCall {
+                    name: name.clone(),
+                    message: e.to_string(),
+                },
+            })
+    }
 }
 
-/// Returns the agent role for observer logging: AgentSend -> "to", AgentReceive -> "from", AgentReply -> None.
+/// Returns the agent role for observer logging: AgentSend -> "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn".
 fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
     match &node.inner {
         Step::AgentSend(s) => {
@@ -282,6 +327,11 @@ fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
         }
         Step::AgentReceive(s) => s.from.clone(),
         Step::AgentReply(_) => None,
+        Step::FnCall(s) => {
+            let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+            let with = s.with.as_ref().unwrap_or(&empty);
+            render_with_key(ctx, with, "fn").ok().flatten()
+        }
         _ => None,
     }
 }
@@ -307,4 +357,25 @@ fn render_with_key(
         expr.parts = TemplateExpr::compile_parts(&expr.raw);
     }
     ctx.render(&expr).map(Some)
+}
+
+/// Renders all keys in "with" except "fn" into an args map (template-rendered strings as ContextValue).
+fn render_with_to_args(
+    ctx: &StepContext,
+    with: &IndexMap<String, serde_yaml::Value>,
+) -> Result<IndexMap<String, ContextValue>, DslError> {
+    let mut args = IndexMap::new();
+    for (key, v) in with {
+        if key == "fn" {
+            continue;
+        }
+        let s = v.as_str().map(String::from).unwrap_or_default();
+        let mut expr = TemplateExpr::from_raw(s);
+        if expr.parts.is_empty() {
+            expr.parts = TemplateExpr::compile_parts(&expr.raw);
+        }
+        let rendered = ctx.render(&expr)?;
+        args.insert(key.clone(), ContextValue::String(rendered));
+    }
+    Ok(args)
 }

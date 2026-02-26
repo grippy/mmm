@@ -2,6 +2,7 @@
 //! See specs/architecture.md.
 
 pub mod dag;
+pub mod fn_registry;
 pub mod orchestrator;
 pub mod plan_agent;
 pub mod plan_manager;

@@ -249,7 +249,7 @@ This document breaks the Rust backend MVP into **logical, sectioned build steps*
 
 ## Section L: Agent factory — built-in functions and fn.call
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Enable the **agent factory** pattern: plans can call **built-in functions** (e.g. **workspace.snapshot**, **dsl.resolve**) via a **fn.call** step. Executor and function registry; no TUI yet.
 
@@ -342,6 +342,6 @@ Backend work that remains after the sectioned build (J through N) is complete. R
 | I | DONE | End-to-end backend + CLI | all | `mmm run <plan>` |
 | J | DONE | Library structure + thin CLI | runtime, workspace, mmm | run/list in library |
 | K | DONE | Long-running orchestrator loop | runtime, mmm | Command channel, loop until shutdown |
-| L | TODO | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
+| L | DONE | Agent factory: built-in functions + fn.call | dsl, workspace, runtime | workspace.snapshot, dsl.resolve, FnCall |
 | M | TODO | Calling tools (agent + plan steps) | agent, dsl, runtime, tools-* | prompt.merge, llm.complete, factory-style plan |
 | N | TODO | Complete missing DSL (Rhai, validators, loop) | dsl | script.run, validators, context.set, intervene, loop |

@@ -29,6 +29,12 @@ pub enum DslError {
 
     #[error("Executor: {0}")]
     Executor(String),
+
+    #[error("Unknown function: {0}")]
+    UnknownFunction(String),
+
+    #[error("Function call failed ({name}): {message}")]
+    FunctionCall { name: String, message: String },
 }
 
 impl From<serde_yaml::Error> for DslError {

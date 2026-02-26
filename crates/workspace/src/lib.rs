@@ -99,6 +99,88 @@ defaults:
 /// Subdirectories created under the content root (config, agents, plans, etc.).
 const CONTENT_SUBDIRS: &[&str] = &["config", "agents", "plans", "lib", "logs", "functions"];
 
+/// Minimal entry for agents or plans in a workspace snapshot (for workspace.snapshot built-in).
+#[derive(Debug, Clone)]
+pub struct SnapshotEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// Snapshot of workspace DSL context for the LLM (agents, plans, dsl_reference).
+/// See specs/architecture.md and specs/mvp-backend.md Section L.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceSnapshot {
+    pub agents: Vec<SnapshotEntry>,
+    pub plans: Vec<SnapshotEntry>,
+    pub dsl_reference: String,
+}
+
+/// Error from taking a workspace snapshot.
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Serializes the workspace DSL context for the factory (agents, plans, optional dsl_reference).
+pub fn snapshot(content_root: &Path) -> Result<WorkspaceSnapshot, SnapshotError> {
+    let mut out = WorkspaceSnapshot::default();
+    out.dsl_reference = "MMM DSL: plans have steps (run: agent.send, agent.receive, agent.reply, fn.call, etc.). Agents have role, tools (llm, shell).".to_string();
+
+    let agents_dir = content_root.join("agents");
+    if agents_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
+            for e in entries.filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.extension().map_or(false, |ext| ext == "yaml" || ext == "yml") {
+                    if let Some(stem) = p.file_stem() {
+                        out.agents.push(SnapshotEntry {
+                            name: stem.to_string_lossy().to_string(),
+                            path: p.display().to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out.agents.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let plans_dir = content_root.join("plans");
+    if plans_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&plans_dir) {
+            for e in entries.filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.extension().map_or(false, |ext| ext == "yaml" || ext == "yml") {
+                    if let Some(stem) = p.file_stem() {
+                        out.plans.push(SnapshotEntry {
+                            name: stem.to_string_lossy().to_string(),
+                            path: p.display().to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out.plans.sort_by(|a, b| a.name.cmp(&b.name));
+
+    Ok(out)
+}
+
+/// Writes content under content_root at the given path. Path must be relative to content_root.
+/// Returns the full path of the written file.
+pub fn write_content(
+    content_root: &Path,
+    path: impl AsRef<Path>,
+    content: &str,
+) -> Result<PathBuf, std::io::Error> {
+    let full = content_root.join(path.as_ref());
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&full, content)?;
+    Ok(full)
+}
+
 /// Error from resolving a plan path (by name or path).
 #[derive(Debug, thiserror::Error)]
 pub enum PlanResolutionError {
@@ -439,5 +521,40 @@ mod tests {
 
         let names = list_plan_names(root).expect("list should succeed");
         assert!(names.is_empty());
+    }
+
+    #[test]
+    fn snapshot_returns_agents_and_plans_from_content_root() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        init_workspace(root, false).expect("init");
+        let content = root.join(WORKSPACE_MARKER);
+        let plans_dir = content.join("plans");
+        let agents_dir = content.join("agents");
+        std::fs::write(plans_dir.join("my-plan.yaml"), "name: my-plan\n").expect("write plan");
+        std::fs::write(agents_dir.join("coder.yaml"), "name: coder\n").expect("write agent");
+
+        let snap = snapshot(&content).expect("snapshot should succeed");
+        assert_eq!(snap.plans.len(), 1);
+        assert_eq!(snap.plans[0].name, "my-plan");
+        assert!(snap.plans[0].path.contains("my-plan"));
+        assert_eq!(snap.agents.len(), 1);
+        assert_eq!(snap.agents[0].name, "coder");
+        assert!(snap.agents[0].path.contains("coder"));
+        assert!(!snap.dsl_reference.is_empty());
+    }
+
+    #[test]
+    fn write_content_creates_file_under_content_root() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path();
+        init_workspace(root, false).expect("init");
+        let content = root.join(WORKSPACE_MARKER);
+
+        let path = write_content(&content, "agents/new-agent.yaml", "name: new-agent\n").expect("write");
+        assert!(path.is_file());
+        assert!(path.to_string_lossy().contains("new-agent"));
+        let read = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(read, "name: new-agent\n");
     }
 }

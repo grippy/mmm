@@ -197,3 +197,42 @@ fn plan_log_dir_contains_instance_id_in_path() {
     assert!(s.contains(instance_id.as_ref()));
     assert!(s.ends_with("inst-abc") || s.contains("/inst-abc"));
 }
+
+/// Plan with fn.call (workspace.snapshot) then agent.reply; requires content_root so registry is built.
+#[tokio::test]
+async fn plan_with_fn_call_workspace_snapshot_completes() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path();
+    mmm_workspace::init_workspace(root, false).expect("init");
+    let content_root = root.join(".mmm");
+
+    const PLAN_FN_CALL: &str = r#"
+name: fn-call-test
+goal: "Load workspace context and reply"
+agents: []
+steps:
+  - name: load-context
+    run: fn.call
+    with:
+      fn: workspace.snapshot
+    output: workspace_context
+  - name: done
+    run: agent.reply
+    with:
+      payload: "snapshot loaded"
+"#;
+    let raw = parse_str(PLAN_FN_CALL, None).expect("parse");
+    let loader = FileLoader::new(content_root.clone());
+    let compiled = resolve(raw, &loader).expect("resolve");
+    assert_eq!(compiled.name, "fn-call-test");
+
+    let mut pm = PlanManager::new();
+    let (instance_id, handle) = pm.start_plan(Arc::new(compiled), Some(content_root));
+    handle.send_cmd(PlanCmd::Start).await.unwrap();
+    let result = timeout(Duration::from_secs(10), pm.join_next())
+        .await
+        .expect("timeout")
+        .expect("plan should complete");
+    assert_eq!(result.status, PlanStatus::Completed);
+    assert_eq!(result.instance_id, instance_id);
+}

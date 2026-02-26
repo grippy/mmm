@@ -173,7 +173,8 @@ async fn run_compiled_plan(
     if let Some(ref goal) = body.goal {
         ctx.set("goal", ContextValue::String(goal.clone()));
     }
-    let mut executor = StepExecutor::new(ctx, backend);
+    let fn_registry = crate::fn_registry::build_fn_registry(content_root);
+    let mut executor = StepExecutor::new(ctx, backend, fn_registry);
 
     let (initial_states, observer): (
         Option<HashMap<String, StepState>>,
