@@ -11,11 +11,9 @@ MMM is a Rust TUI/CLI Agentic Orchestrator. This document defines project-wide d
 - Follow Rust best practices and keep code simple
 - Favor functional style but imperative works too
 - All public APIs must be documented with doc comments
-- Skip rust examples in doc comments
+- Skip adding rust examples in doc comments
 - All rust code changes should be checked with: 
   `cargo check`, `cargo clippy`, `cargo test` and formated with `cargo fmt` when everything is passing.
-
-
 
 ## Code Documentation
 
