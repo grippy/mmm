@@ -12,7 +12,11 @@ fn from_plan_name_is_deterministic() {
 #[test]
 fn from_plan_name_length_at_most_four() {
     let id = PlanId::from_plan_name("foo");
-    assert!(id.as_ref().len() <= 4, "expected len <= 4, got {}", id.as_ref().len());
+    assert!(
+        id.as_ref().len() <= 4,
+        "expected len <= 4, got {}",
+        id.as_ref().len()
+    );
     let id_long = PlanId::from_plan_name("very-long-plan-name");
     assert!(id_long.as_ref().len() <= 4);
 }

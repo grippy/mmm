@@ -15,19 +15,10 @@ impl McpCallRegistry for StubMcpRegistry {
         args: IndexMap<String, ContextValue>,
     ) -> Result<ContextValue, DslError> {
         let mut m = IndexMap::new();
-        m.insert(
-            "tool".to_string(),
-            ContextValue::String(tool.to_string()),
-        );
-        m.insert(
-            "stub".to_string(),
-            ContextValue::Bool(true),
-        );
+        m.insert("tool".to_string(), ContextValue::String(tool.to_string()));
+        m.insert("stub".to_string(), ContextValue::Bool(true));
         let args_map: IndexMap<String, ContextValue> = args;
-        m.insert(
-            "args".to_string(),
-            ContextValue::Map(args_map),
-        );
+        m.insert("args".to_string(), ContextValue::Map(args_map));
         Ok(ContextValue::Map(m))
     }
 }

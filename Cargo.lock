@@ -934,6 +934,7 @@ dependencies = [
  "mmm-tools-llm",
  "mmm-tools-shell",
  "mmm-workspace",
+ "serde_json",
  "serde_yaml",
  "tempfile",
  "thiserror",

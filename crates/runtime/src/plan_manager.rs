@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use crate::orchestrator::{Orchestrator, PlanHandle};
 use crate::plan_agent::AgentSpawner;
 use crate::state_store::PlanStateStore;
-use crate::types::{plan_status_to_state, InstanceId, PlanResult, PlanState, SavedPlan};
+use crate::types::{InstanceId, PlanResult, PlanState, SavedPlan, plan_status_to_state};
 
 /// Owns plan instance lifecycle: new instance or resume with existing instance_id.
 /// Wraps Orchestrator and keys registry by InstanceId.
@@ -118,7 +118,8 @@ impl PlanManager {
         result: &PlanResult,
     ) -> Result<(), crate::state_store::StateStoreError> {
         if let Some(ref store) = self.state_store {
-            store.set_state_by_instance(&result.instance_id, plan_status_to_state(&result.status))?;
+            store
+                .set_state_by_instance(&result.instance_id, plan_status_to_state(&result.status))?;
         }
         Ok(())
     }

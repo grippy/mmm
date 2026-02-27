@@ -1,14 +1,16 @@
 //! Tests for DAG ready set and task state transitions (Section B).
 
 use mmm_runtime::{
-    build_dag, ready_set, DummyStep, PlanCmd, PlanManager, PlanStatus, TaskId, TaskState,
+    DummyStep, PlanCmd, PlanManager, PlanStatus, TaskId, TaskState, build_dag, ready_set,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::time::{timeout, Duration};
+use tokio::time::{Duration, timeout};
 
 use indexmap::IndexMap;
-use mmm_dsl::{CompiledAgentBody, CompiledBody, CompiledDefinition, CompiledPlanBody, DefinitionKind};
+use mmm_dsl::{
+    CompiledAgentBody, CompiledBody, CompiledDefinition, CompiledPlanBody, DefinitionKind,
+};
 
 #[test]
 fn dag_ready_set_after_completing_a_then_b_and_c_ready() {

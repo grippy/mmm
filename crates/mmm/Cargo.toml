@@ -33,4 +33,5 @@ mmm-agent = { path = "../agent" }
 mmm-dsl = { path = "../dsl" }
 mmm-runtime = { path = "../runtime" }
 mmm-workspace = { path = "../workspace" }
+serde_json = "1"
 tempfile = "3"

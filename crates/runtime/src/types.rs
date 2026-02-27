@@ -5,6 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Display;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::str::FromStr;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -25,8 +26,16 @@ impl PlanId {
     }
 
     /// Creates a PlanId from a stored string (e.g. when loading from state store).
-    pub fn from_str(s: &str) -> Self {
-        PlanId(s.to_string())
+    pub fn from_stored_str(s: &str) -> Self {
+        s.parse().unwrap()
+    }
+}
+
+impl FromStr for PlanId {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(PlanId(s.to_string()))
     }
 }
 
@@ -59,7 +68,10 @@ impl InstanceId {
     /// Parses an instance id from a string (e.g. for resume or re-run with same folder).
     /// Rejects empty, whitespace, `/`, and `\`. Semicolon `;` is allowed (e.g. new format).
     pub fn parse(s: &str) -> Result<Self, ParseInstanceIdError> {
-        if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c == '/' || c == '\\') {
+        if s.is_empty()
+            || s.chars()
+                .any(|c| c.is_whitespace() || c == '/' || c == '\\')
+        {
             return Err(ParseInstanceIdError);
         }
         Ok(InstanceId(s.to_string()))
@@ -71,8 +83,16 @@ impl InstanceId {
     }
 
     /// Creates an InstanceId from a stored string (e.g. when loading from state store).
-    pub fn from_str(s: &str) -> Self {
-        InstanceId(s.to_string())
+    pub fn from_stored_str(s: &str) -> Self {
+        s.parse().unwrap()
+    }
+}
+
+impl FromStr for InstanceId {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(InstanceId(s.to_string()))
     }
 }
 
@@ -158,7 +178,13 @@ impl AgentId {
 
 impl std::fmt::Display for AgentId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "@{}-{}-{}", self.role, self.number, self.plan_id.as_ref())
+        write!(
+            f,
+            "@{}-{}-{}",
+            self.role,
+            self.number,
+            self.plan_id.as_ref()
+        )
     }
 }
 
@@ -258,11 +284,10 @@ impl RoleEndpoint {
     pub fn primary_agent_id(&self) -> AgentId {
         match self {
             RoleEndpoint::Single(h) => h.agent_id.clone(),
-            RoleEndpoint::Pool { handles, .. } => {
-                handles.first().map(|h| h.agent_id.clone()).unwrap_or_else(|| {
-                    AgentId::new(PlanId::from_str("????"), "unknown", 0)
-                })
-            }
+            RoleEndpoint::Pool { handles, .. } => handles
+                .first()
+                .map(|h| h.agent_id.clone())
+                .unwrap_or_else(|| AgentId::new(PlanId::from_stored_str("????"), "unknown", 0)),
         }
     }
 }
@@ -272,9 +297,7 @@ impl std::fmt::Debug for RoleEndpoint {
         match self {
             RoleEndpoint::Single(h) => f.debug_tuple("Single").field(&h).finish(),
             RoleEndpoint::Pool { handles, .. } => {
-                f.debug_struct("Pool")
-                    .field("len", &handles.len())
-                    .finish()
+                f.debug_struct("Pool").field("len", &handles.len()).finish()
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Tests for resolving plans: no imports, and one import with mock loader.
 
 use mmm_dsl::{
-    resolve, resolve_yaml_string, DefinitionKind, FileLoader, ImportSource, Loader, RawDefinition,
+    DefinitionKind, FileLoader, ImportSource, Loader, RawDefinition, resolve, resolve_yaml_string,
 };
 
 /// Loader that returns a fixed library for a specific path (for testing).
@@ -13,7 +13,9 @@ impl Loader for MockLoader {
     fn load(&self, source: &ImportSource) -> Result<RawDefinition, mmm_dsl::DslError> {
         match source {
             ImportSource::File(path) => {
-                if path.to_string_lossy().contains("lib/") || path.to_string_lossy().contains("steps") {
+                if path.to_string_lossy().contains("lib/")
+                    || path.to_string_lossy().contains("steps")
+                {
                     mmm_dsl::parse_str(&self.lib_yaml, None)
                 } else {
                     Err(mmm_dsl::DslError::Resolve {
@@ -98,7 +100,10 @@ steps:
         mmm_dsl::CompiledBody::Plan(p) => p,
         _ => panic!("expected Plan body"),
     };
-    assert!(body.steps.len() >= 2, "UseSequence should be expanded into at least 2 steps");
+    assert!(
+        body.steps.len() >= 2,
+        "UseSequence should be expanded into at least 2 steps"
+    );
 }
 
 #[test]
@@ -118,5 +123,9 @@ steps:
     assert_eq!(outcome.name, "my-plan");
     assert!(!outcome.kind.is_empty());
     assert!(outcome.suggested_path.contains("my-plan"));
-    assert!(outcome.errors.is_empty(), "expected no errors: {:?}", outcome.errors);
+    assert!(
+        outcome.errors.is_empty(),
+        "expected no errors: {:?}",
+        outcome.errors
+    );
 }

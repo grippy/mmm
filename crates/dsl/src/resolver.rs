@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::error::DslError;
 use crate::loader::Loader;
 use indexmap::IndexMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Symbol table populated from imports (prompts, sequences, functions).
@@ -56,13 +57,19 @@ fn load_imports(
                 for item in items {
                     let name = match item {
                         ImportItem::Name(n) => n.clone(),
-                        ImportItem::WithAlias { name: n, alias } => alias.as_ref().unwrap_or(n).clone(),
+                        ImportItem::WithAlias { name: n, alias } => {
+                            alias.as_ref().unwrap_or(n).clone()
+                        }
                     };
                     merge_into_table(&mut table, &loaded, Some(&name), loader, &file, errors);
                 }
             }
             None => {
-                let alias = decl.items.as_.clone().unwrap_or_else(|| loaded.name.clone());
+                let alias = decl
+                    .items
+                    .as_
+                    .clone()
+                    .unwrap_or_else(|| loaded.name.clone());
                 merge_into_table(&mut table, &loaded, Some(&alias), loader, &file, errors);
             }
         }
@@ -79,7 +86,7 @@ fn merge_into_table(
     def: &RawDefinition,
     alias: Option<&String>,
     loader: &impl Loader,
-    file: &std::path::PathBuf,
+    file: &Path,
     errors: &mut Vec<DslError>,
 ) {
     let name = alias.unwrap_or(&def.name).clone();
@@ -150,7 +157,7 @@ fn expand_step_node(
     node: &StepNode,
     table: &SymbolTable,
     out: &mut Vec<StepNode>,
-    errors: &mut Vec<DslError>,
+    _errors: &mut Vec<DslError>,
 ) -> Result<(), Vec<DslError>> {
     match &node.inner {
         Step::UseSequence(UseSequenceStep {
@@ -174,7 +181,7 @@ fn expand_step_node(
             if let Some(inner_steps) = &l.steps {
                 let mut expanded_inner = Vec::new();
                 for s in inner_steps {
-                    expand_step_node(s, table, &mut expanded_inner, errors)?;
+                    expand_step_node(s, table, &mut expanded_inner, _errors)?;
                 }
                 out.push(StepNode {
                     name: node.name.clone(),
@@ -241,7 +248,8 @@ fn compile_step_inner(step: &Step) -> Step {
                 c
             }),
             on_exhausted: l.on_exhausted.clone(),
-            steps: l.steps
+            steps: l
+                .steps
                 .as_ref()
                 .map(|steps| steps.iter().map(compile_step_node).collect()),
         }),
@@ -309,10 +317,7 @@ fn substitute_step_inner(step: &mut Step, with: &IndexMap<String, serde_yaml::Va
 /// Returns a minimal stub agent body for a role not resolved from imports.
 fn stub_agent_body(role_name: &str) -> CompiledAgentBody {
     let mut prompts = IndexMap::new();
-    prompts.insert(
-        "user".to_string(),
-        "{{ payload }}".to_string(),
-    );
+    prompts.insert("user".to_string(), "{{ payload }}".to_string());
     let mut tools = IndexMap::new();
     tools.insert("stub".to_string(), serde_yaml::Value::Null);
     CompiledAgentBody {
@@ -399,20 +404,17 @@ fn compile_definition(
             for (k, v) in entries {
                 if let Some(s) = v.as_str() {
                     prompts.insert(k.clone(), s.to_string());
-                } else if let Some(seq_val) = v.get("steps") {
-                    if let Ok(step_nodes) =
-                        crate::parser::parse_steps_from_value(seq_val, &file)
-                    {
-                        if !step_nodes.is_empty() {
-                            sequences.insert(
-                                k.clone(),
-                                step_nodes
-                                    .into_iter()
-                                    .map(|n| compile_step_node(&n))
-                                    .collect(),
-                            );
-                        }
-                    }
+                } else if let Some(seq_val) = v.get("steps")
+                    && let Ok(step_nodes) = crate::parser::parse_steps_from_value(seq_val, &file)
+                    && !step_nodes.is_empty()
+                {
+                    sequences.insert(
+                        k.clone(),
+                        step_nodes
+                            .into_iter()
+                            .map(|n| compile_step_node(&n))
+                            .collect(),
+                    );
                 }
             }
             CompiledBody::Library(CompiledLibraryBody { prompts, sequences })
@@ -445,7 +447,7 @@ pub fn resolve_yaml_string(src: &str, loader: &impl Loader) -> ResolveOutcome {
                 kind: String::new(),
                 suggested_path: String::new(),
                 errors: vec![e.to_string()],
-            }
+            };
         }
     };
     match resolve(raw.clone(), loader) {
@@ -473,4 +475,3 @@ fn suggested_path_for(compiled: &CompiledDefinition) -> String {
         DefinitionKind::Library => format!("lib/{}.yaml", name),
     }
 }
-

@@ -3,6 +3,7 @@
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::str::FromStr;
 
 // ----------------------------------------------------------------------------
 // Top-level definitions
@@ -158,13 +159,15 @@ pub enum ImportSource {
     Mcp(String),
 }
 
-impl ImportSource {
-    pub fn from_str(s: &str) -> Self {
-        if s.starts_with("mcp://") {
+impl FromStr for ImportSource {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(if s.starts_with("mcp://") {
             ImportSource::Mcp(s.to_string())
         } else {
             ImportSource::File(PathBuf::from(s))
-        }
+        })
     }
 }
 
@@ -174,7 +177,7 @@ impl<'de> Deserialize<'de> for ImportSource {
         D: serde::Deserializer<'de>,
     {
         let s = String::deserialize(deserializer)?;
-        Ok(ImportSource::from_str(&s))
+        Ok(s.parse().unwrap())
     }
 }
 
@@ -359,12 +362,31 @@ pub struct InterveneConfig {
 #[serde(untagged)]
 pub enum ValidatorRule {
     Envelope,
-    TypeIs { rule: String, value: Option<String> },
-    PayloadMatches { rule: String, pattern: Option<String> },
-    PayloadNotMatches { rule: String, pattern: Option<String> },
-    MaxLength { rule: String, chars: Option<usize> },
-    MinLength { rule: String, chars: Option<usize> },
-    Script { rule: String, lang: Option<String>, source: Option<String> },
+    TypeIs {
+        rule: String,
+        value: Option<String>,
+    },
+    PayloadMatches {
+        rule: String,
+        pattern: Option<String>,
+    },
+    PayloadNotMatches {
+        rule: String,
+        pattern: Option<String>,
+    },
+    MaxLength {
+        rule: String,
+        chars: Option<usize>,
+    },
+    MinLength {
+        rule: String,
+        chars: Option<usize>,
+    },
+    Script {
+        rule: String,
+        lang: Option<String>,
+        source: Option<String>,
+    },
     Other(IndexMap<String, serde_yaml::Value>),
 }
 

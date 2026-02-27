@@ -1,6 +1,6 @@
 //! Tests for parsing minimal plan and agent YAML.
 
-use mmm_dsl::{parse_str, DefinitionKind, Step};
+use mmm_dsl::{DefinitionKind, Step, parse_str};
 
 const MINIMAL_PLAN: &str = r#"
 name: my-plan

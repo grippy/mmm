@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use mmm_dsl::{
-    CompiledBody, CompiledDefinition, ContextValue, DefinitionKind, ExecutorBackend, ExecutorOutcome,
-    McpCallRegistry, ScriptEngine, ShellRunner, StepContext, StepExecutor, StepObserver,
-    StepState,
+    CompiledBody, CompiledDefinition, ContextValue, DefinitionKind, ExecutorBackend,
+    ExecutorOutcome, McpCallRegistry, ScriptEngine, ShellRunner, StepContext, StepExecutor,
+    StepObserver, StepState,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Duration;
@@ -17,11 +17,17 @@ use tracing::info;
 
 use crate::mcp_registry::StubMcpRegistry;
 use crate::shell_runner::PlanShellRunner;
-use crate::task_log::{replay_from_log_dir, TaskLog};
+use crate::task_log::{TaskLog, replay_from_log_dir};
 use crate::types::{
     AgentId, Handle, InstanceId, Message, MessageKind, PlanCmd, PlanId, PlanResult, PlanStatus,
     RoleEndpoint,
 };
+
+/// Replay state and optional step observer for executor run.
+type ReplayStateAndObserver = (
+    Option<HashMap<String, StepState>>,
+    Option<Box<dyn StepObserver>>,
+);
 
 /// Spec for spawning one agent task. Passed to the spawner so the caller (e.g. mmm binary) can run the real agent loop.
 pub struct AgentSpawnSpec {
@@ -229,17 +235,15 @@ async fn run_compiled_plan(
     let fn_registry = crate::fn_registry::build_fn_registry(content_root);
     let script_engine = Some(ScriptEngine::new());
     let shell_timeout = content_root
-        .and_then(|r| mmm_workspace::load_config(r))
+        .and_then(mmm_workspace::load_config)
         .and_then(|c| c.defaults)
         .and_then(|d| d.timeouts)
         .and_then(|t| t.shell);
-    let shell_runner: std::sync::Arc<dyn ShellRunner> =
-        std::sync::Arc::new(PlanShellRunner::new(
-            shell_timeout.as_deref(),
-            content_root.map(std::path::PathBuf::from),
-        ));
-    let mcp_registry: std::sync::Arc<dyn McpCallRegistry> =
-        std::sync::Arc::new(StubMcpRegistry);
+    let shell_runner: std::sync::Arc<dyn ShellRunner> = std::sync::Arc::new(PlanShellRunner::new(
+        shell_timeout.as_deref(),
+        content_root.map(std::path::PathBuf::from),
+    ));
+    let mcp_registry: std::sync::Arc<dyn McpCallRegistry> = std::sync::Arc::new(StubMcpRegistry);
     let mut executor = StepExecutor::new(
         ctx,
         backend,
@@ -250,16 +254,12 @@ async fn run_compiled_plan(
         Some(mcp_registry),
     );
 
-    let (initial_states, observer): (
-        Option<HashMap<String, StepState>>,
-        Option<Box<dyn StepObserver>>,
-    ) = if let Some(root) = content_root {
+    let (initial_states, observer): ReplayStateAndObserver = if let Some(root) = content_root {
         let task_log = TaskLog::new(root, plan_id.clone(), instance_id.clone());
         let log_dir = crate::types::plan_log_dir(root, plan_id, instance_id);
-        let initial_states = if log_dir.join("tasks.log").exists() || log_dir.join("state.json").exists() {
-            replay_from_log_dir(&log_dir)
-                .ok()
-                .map(|task_states| {
+        let initial_states =
+            if log_dir.join("tasks.log").exists() || log_dir.join("state.json").exists() {
+                replay_from_log_dir(&log_dir).ok().map(|task_states| {
                     task_states
                         .into_iter()
                         .map(|(task_id, state)| {
@@ -271,9 +271,9 @@ async fn run_compiled_plan(
                         })
                         .collect()
                 })
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let obs: Box<dyn StepObserver> = Box::new(TaskLogObserver {
             task_log,
             handles: handles_for_observer,
@@ -382,9 +382,10 @@ struct PlanExecutorBackend {
 #[async_trait::async_trait]
 impl ExecutorBackend for PlanExecutorBackend {
     async fn send_to_role(&self, role: &str, payload: String) -> Result<String, mmm_dsl::DslError> {
-        let endpoint = self.handles.get(role).ok_or_else(|| {
-            mmm_dsl::DslError::Executor(format!("unknown role: {}", role))
-        })?;
+        let endpoint = self
+            .handles
+            .get(role)
+            .ok_or_else(|| mmm_dsl::DslError::Executor(format!("unknown role: {}", role)))?;
         let handle = endpoint.pick_sender();
         let (tx, rx) = oneshot::channel();
         {
@@ -392,23 +393,21 @@ impl ExecutorBackend for PlanExecutorBackend {
             *guard = Some(tx);
         }
         let msg = Message::new(handle.agent_id.clone(), MessageKind::Task, payload.clone());
-        handle.send(msg).await.map_err(|_| {
-            mmm_dsl::DslError::Executor("send to agent failed".to_string())
-        })?;
-        let reply = rx.await.map_err(|_| {
-            mmm_dsl::DslError::Executor("reply channel closed".to_string())
-        })?;
+        handle
+            .send(msg)
+            .await
+            .map_err(|_| mmm_dsl::DslError::Executor("send to agent failed".to_string()))?;
+        let reply = rx
+            .await
+            .map_err(|_| mmm_dsl::DslError::Executor("reply channel closed".to_string()))?;
         Ok(reply)
     }
 
-    async fn receive_from_role(
-        &self,
-        _from: Option<&str>,
-    ) -> Result<String, mmm_dsl::DslError> {
+    async fn receive_from_role(&self, _from: Option<&str>) -> Result<String, mmm_dsl::DslError> {
         let mut guard = self.receive_rx.lock().await;
-        let mut rx = guard.take().ok_or_else(|| {
-            mmm_dsl::DslError::Executor("receive channel closed".to_string())
-        })?;
+        let mut rx = guard
+            .take()
+            .ok_or_else(|| mmm_dsl::DslError::Executor("receive channel closed".to_string()))?;
         drop(guard);
         rx.recv()
             .await

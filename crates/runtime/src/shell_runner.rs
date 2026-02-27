@@ -26,10 +26,7 @@ pub struct PlanShellRunner {
 
 impl PlanShellRunner {
     /// Creates a runner with optional timeout (e.g. from workspace config "120s") and optional default working dir.
-    pub fn new(
-        timeout_str: Option<&str>,
-        default_working_dir: Option<std::path::PathBuf>,
-    ) -> Self {
+    pub fn new(timeout_str: Option<&str>, default_working_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             timeout: parse_duration(timeout_str),
             default_working_dir,

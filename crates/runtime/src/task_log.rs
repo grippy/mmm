@@ -8,8 +8,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{InstanceId, PlanId, TaskId, TaskState};
 use crate::types::plan_log_dir;
+use crate::types::{InstanceId, PlanId, TaskId, TaskState};
 
 /// One NDJSON log line: required plan_id, instance_id, task_id, agent_id, ts, event.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,7 +42,9 @@ impl TaskLogEntry {
             instance_id: instance_id.as_ref().to_string(),
             task_id: task_id.to_string(),
             agent_id: agent_id.to_string(),
-            ts: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            ts: chrono::Utc::now()
+                .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string(),
             event: event.to_string(),
             payload: None,
             result: None,
@@ -82,9 +84,8 @@ impl TaskLog {
             .create(true)
             .append(true)
             .open(&self.path)?;
-        let line = serde_json::to_string(entry).map_err(|e| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-        })?;
+        let line = serde_json::to_string(entry)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         writeln!(f, "{}", line)?;
         f.sync_all()
     }
@@ -99,13 +100,8 @@ impl TaskLog {
         result: Option<String>,
         reason: Option<String>,
     ) -> std::io::Result<()> {
-        let mut entry = TaskLogEntry::new(
-            &self.plan_id,
-            &self.instance_id,
-            task_id,
-            agent_id,
-            event,
-        );
+        let mut entry =
+            TaskLogEntry::new(&self.plan_id, &self.instance_id, task_id, agent_id, event);
         entry.payload = payload;
         entry.result = result;
         entry.reason = reason;
@@ -124,9 +120,8 @@ pub fn write_state_snapshot(
         .iter()
         .map(|(k, v)| (k.as_ref().to_string(), task_state_to_str(v)))
         .collect();
-    let s = serde_json::to_string(&obj).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-    })?;
+    let s = serde_json::to_string(&obj)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -148,10 +143,10 @@ pub fn load_state_snapshot(path: &Path) -> Result<HashMap<TaskId, TaskState>, Re
 /// Replays from the plan log directory: prefers `state.json` if present and valid, else `tasks.log`.
 pub fn replay_from_log_dir(log_dir: &Path) -> Result<HashMap<TaskId, TaskState>, ReplayError> {
     let state_path = log_dir.join("state.json");
-    if state_path.exists() {
-        if let Ok(states) = load_state_snapshot(&state_path) {
-            return Ok(states);
-        }
+    if state_path.exists()
+        && let Ok(states) = load_state_snapshot(&state_path)
+    {
+        return Ok(states);
     }
     let log_path = log_dir.join("tasks.log");
     if log_path.exists() {

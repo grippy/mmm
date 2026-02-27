@@ -3,15 +3,15 @@
 
 use indexmap::IndexMap;
 use mmm_dsl::{
-    resolve, CompiledBody, CompiledDefinition, CompiledPlanBody, DefinitionKind, FileLoader,
-    parse_str,
+    CompiledBody, CompiledDefinition, CompiledPlanBody, DefinitionKind, FileLoader, parse_str,
+    resolve,
 };
 use mmm_runtime::{
-    plan_log_dir, InstanceId, Orchestrator, PlanCmd, PlanManager, PlanId, PlanStatus,
+    InstanceId, Orchestrator, PlanCmd, PlanId, PlanManager, PlanStatus, plan_log_dir,
 };
 use std::path::Path;
 use std::sync::Arc;
-use tokio::time::{timeout, Duration};
+use tokio::time::{Duration, timeout};
 
 fn empty_plan(name: &str, goal: &str) -> Arc<CompiledDefinition> {
     Arc::new(CompiledDefinition {
@@ -31,8 +31,7 @@ async fn orchestrator_registers_plan_and_receives_plan_result() {
     let mut orch = Orchestrator::new();
     let compiled = empty_plan("test-plan", "test goal");
     let instance_id = InstanceId::new();
-    let (plan_id, handle) =
-        orch.spawn_plan(compiled, instance_id.clone(), None, None, None, None);
+    let (plan_id, handle) = orch.spawn_plan(compiled, instance_id.clone(), None, None, None, None);
     assert_eq!(handle.instance_id, instance_id);
     handle.send_cmd(PlanCmd::Start).await.unwrap();
     let result = timeout(Duration::from_secs(5), orch.join_next())

@@ -3,5 +3,5 @@
 
 pub mod agent_loop;
 
-pub use agent_loop::{run_agent_loop, AgentLoopConfig};
+pub use agent_loop::{AgentLoopConfig, run_agent_loop};
 pub use mmm_runtime::{StubConstant, StubEcho, Tool, ToolError};

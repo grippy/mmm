@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 use mmm_runtime::ToolError;
@@ -37,16 +37,17 @@ pub enum ProviderType {
     Ollama,
 }
 
-impl ProviderType {
-    /// Parses provider name (e.g. "anthropic", "openai").
-    pub fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
+impl std::str::FromStr for ProviderType {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_lowercase().as_str() {
             "anthropic" => ProviderType::Anthropic,
             "gemini" | "google" => ProviderType::Gemini,
             "ollama" => ProviderType::Ollama,
             "openai" => ProviderType::OpenAI,
             _ => ProviderType::OpenAI,
-        }
+        })
     }
 }
 
@@ -155,8 +156,7 @@ impl AnthropicProvider {
         let default_model = model
             .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
             .unwrap_or_else(|| "claude-sonnet-4-6".to_string());
-        let base_url = base_url_override
-            .unwrap_or_else(|| "https://api.anthropic.com".to_string());
+        let base_url = base_url_override.unwrap_or_else(|| "https://api.anthropic.com".to_string());
         let client = Client::builder().timeout(Duration::from_secs(60)).build()?;
         Ok(Self {
             client,
@@ -391,7 +391,8 @@ impl LlmProvider for OllamaProvider {
                 if e.is_connect() || e.is_timeout() {
                     anyhow::anyhow!(
                         "{}. Ollama not available at {}. Run `ollama serve`.",
-                        msg, self.base_url
+                        msg,
+                        self.base_url
                     )
                 } else {
                     anyhow::anyhow!("{}", msg)
@@ -476,7 +477,7 @@ impl LlmTool {
         call_params: Option<LlmCallParams>,
     ) -> Result<Self> {
         Self::new(
-            ProviderType::from_str(provider_name),
+            provider_name.parse().unwrap(),
             api_key,
             model,
             system_prompt,

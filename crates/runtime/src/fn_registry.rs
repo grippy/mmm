@@ -11,7 +11,8 @@ use mmm_workspace;
 
 /// Builds the function registry when content_root is available; otherwise returns None.
 pub fn build_fn_registry(content_root: Option<&Path>) -> Option<Arc<dyn FunctionRegistry>> {
-    content_root.map(|root| Arc::new(BuiltinRegistry::new(root.to_path_buf())) as Arc<dyn FunctionRegistry>)
+    content_root
+        .map(|root| Arc::new(BuiltinRegistry::new(root.to_path_buf())) as Arc<dyn FunctionRegistry>)
 }
 
 /// Registry that implements workspace.snapshot, dsl.resolve, and workspace.write.
@@ -34,11 +35,12 @@ impl FunctionRegistry for BuiltinRegistry {
     ) -> Result<ContextValue, DslError> {
         match name {
             "workspace.snapshot" => {
-                let snapshot = mmm_workspace::snapshot(&self.content_root)
-                    .map_err(|e| DslError::FunctionCall {
+                let snapshot = mmm_workspace::snapshot(&self.content_root).map_err(|e| {
+                    DslError::FunctionCall {
                         name: name.to_string(),
                         message: e.to_string(),
-                    })?;
+                    }
+                })?;
                 Ok(snapshot_to_context_value(snapshot))
             }
             "dsl.resolve" => {
@@ -46,15 +48,14 @@ impl FunctionRegistry for BuiltinRegistry {
                     .get("source")
                     .map(|v| v.as_string())
                     .unwrap_or_default();
-                let outcome =
-                    mmm_dsl::resolve_yaml_string(&source, &mmm_dsl::FileLoader::new(&self.content_root));
+                let outcome = mmm_dsl::resolve_yaml_string(
+                    &source,
+                    &mmm_dsl::FileLoader::new(&self.content_root),
+                );
                 Ok(resolve_outcome_to_context_value(outcome))
             }
             "workspace.write" => {
-                let path = args
-                    .get("path")
-                    .map(|v| v.as_string())
-                    .unwrap_or_default();
+                let path = args.get("path").map(|v| v.as_string()).unwrap_or_default();
                 let content = args
                     .get("content")
                     .map(|v| v.as_string())
@@ -65,7 +66,10 @@ impl FunctionRegistry for BuiltinRegistry {
                         message: e.to_string(),
                     })?;
                 let mut m = IndexMap::new();
-                m.insert("path".to_string(), ContextValue::String(written.to_string_lossy().to_string()));
+                m.insert(
+                    "path".to_string(),
+                    ContextValue::String(written.to_string_lossy().to_string()),
+                );
                 Ok(ContextValue::Map(m))
             }
             _ => Err(DslError::UnknownFunction(name.to_string())),

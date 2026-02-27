@@ -133,9 +133,7 @@ impl StepContext {
 
     /// Returns a child scope with the given inputs (for function calls).
     pub fn child_scope(&self, inputs: IndexMap<String, ContextValue>) -> StepContext {
-        StepContext {
-            vars: inputs,
-        }
+        StepContext { vars: inputs }
     }
 }
 
@@ -148,8 +146,7 @@ fn apply_filters(mut value: String, filters: &[Filter]) -> String {
                 if value.contains("```") {
                     value
                         .split("```")
-                        .skip(1)
-                        .next()
+                        .nth(1)
                         .map(|s| s.trim().to_string())
                         .unwrap_or(value)
                 } else {

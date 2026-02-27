@@ -3,13 +3,17 @@
 use mmm_runtime::{PlanId, PlanState, PlanStateStore, SavedPlan};
 
 fn instance_id(s: &str) -> mmm_runtime::InstanceId {
-    mmm_runtime::InstanceId::from_str(s)
+    mmm_runtime::InstanceId::from_stored_str(s)
 }
 
 #[test]
 fn state_store_round_trip_two_entries() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("logs").join("orchestrator").join("state.json");
+    let path = dir
+        .path()
+        .join("logs")
+        .join("orchestrator")
+        .join("state.json");
     let store = PlanStateStore::new(&path);
 
     let p1 = SavedPlan::new(

@@ -5,11 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_dsl::{
-    AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue,
-    ExecutorBackend, ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteOptions,
-    LlmCompleteStep, LlmRunner, LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep,
-    ScriptEngine, ShellExecStep, ShellRunner, ScriptRunStep, Step, StepContext, StepExecutor,
-    StepNode, StepObserver,
+    AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue, ExecutorBackend,
+    ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteOptions, LlmCompleteStep, LlmRunner,
+    LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep, ScriptEngine, ScriptRunStep,
+    ShellExecStep, ShellRunner, Step, StepContext, StepExecutor, StepNode, StepObserver,
 };
 use std::sync::Arc;
 
@@ -33,14 +32,15 @@ impl MockBackend {
 
 #[async_trait]
 impl ExecutorBackend for MockBackend {
-    async fn send_to_role(&self, _role: &str, payload: String) -> Result<String, mmm_dsl::DslError> {
+    async fn send_to_role(
+        &self,
+        _role: &str,
+        payload: String,
+    ) -> Result<String, mmm_dsl::DslError> {
         Ok(format!("{}: {}", self.send_reply, payload))
     }
 
-    async fn receive_from_role(
-        &self,
-        _from: Option<&str>,
-    ) -> Result<String, mmm_dsl::DslError> {
+    async fn receive_from_role(&self, _from: Option<&str>) -> Result<String, mmm_dsl::DslError> {
         Ok(self.receive_value.clone())
     }
 
@@ -110,7 +110,10 @@ async fn executor_runs_three_step_sequence() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => {
             let s = v.as_string();
@@ -132,7 +135,11 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
     }
     #[async_trait::async_trait]
     impl ExecutorBackend for MultiSendMockBackend {
-        async fn send_to_role(&self, role: &str, _payload: String) -> Result<String, mmm_dsl::DslError> {
+        async fn send_to_role(
+            &self,
+            role: &str,
+            _payload: String,
+        ) -> Result<String, mmm_dsl::DslError> {
             Ok(format!("reply-{}", role))
         }
         async fn receive_from_role(
@@ -192,7 +199,8 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
                     m.insert(
                         "payload".to_string(),
                         serde_yaml::Value::String(
-                            "pm: {{ both_results.pm }}\ncoder: {{ both_results.coder }}".to_string(),
+                            "pm: {{ both_results.pm }}\ncoder: {{ both_results.coder }}"
+                                .to_string(),
                         ),
                     );
                     Some(m)
@@ -201,7 +209,10 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => {
             let s = v.as_string();
@@ -212,10 +223,7 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
     }
     assert!(backend.reply_called.load(Ordering::SeqCst));
     let payload = backend.reply_payload.lock().unwrap().clone();
-    assert_eq!(
-        payload.as_deref(),
-        Some("pm: reply-pm\ncoder: reply-coder")
-    );
+    assert_eq!(payload.as_deref(), Some("pm: reply-pm\ncoder: reply-coder"));
 }
 
 /// Mock function registry that returns a fixed map for any call.
@@ -247,7 +255,15 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         result: ContextValue::Map(result_map),
     });
 
-    let mut executor = StepExecutor::new(ctx, backend.clone(), Some(fn_registry), None, None, None, None);
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        Some(fn_registry),
+        None,
+        None,
+        None,
+        None,
+    );
 
     let steps = vec![
         step_node(
@@ -280,7 +296,10 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "[]"),
         _ => panic!("expected Replied, got {:?}", outcome),
@@ -293,8 +312,14 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
     let v = workspace_context.unwrap();
     match v {
         ContextValue::Map(m) => {
-            assert_eq!(m.get("agents").map(|x| x.as_string()), Some("[]".to_string()));
-            assert_eq!(m.get("plans").map(|x| x.as_string()), Some("[]".to_string()));
+            assert_eq!(
+                m.get("agents").map(|x| x.as_string()),
+                Some("[]".to_string())
+            );
+            assert_eq!(
+                m.get("plans").map(|x| x.as_string()),
+                Some("[]".to_string())
+            );
         }
         _ => panic!("expected Map, got {:?}", v),
     }
@@ -319,7 +344,10 @@ impl LlmRunner for MockLlmRunner {
             *self.last_options.lock().unwrap() = Some(o.clone());
         }
         let mut m = IndexMap::new();
-        m.insert("type".to_string(), ContextValue::String("result".to_string()));
+        m.insert(
+            "type".to_string(),
+            ContextValue::String("result".to_string()),
+        );
         m.insert(
             "payload".to_string(),
             ContextValue::String(self.response_payload.clone()),
@@ -401,13 +429,25 @@ async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "mock completion"),
         _ => panic!("expected Replied, got {:?}", outcome),
     }
-    assert_eq!(executor.ctx.get(&["merged_prompt"]).map(|v| v.as_string()), Some("System:\nYou are helpful.\n\nUser:\nHello".to_string()));
-    assert_eq!(executor.ctx.get(&["llm_response", "payload"]).map(|v| v.as_string()), Some("mock completion".to_string()));
+    assert_eq!(
+        executor.ctx.get(&["merged_prompt"]).map(|v| v.as_string()),
+        Some("System:\nYou are helpful.\n\nUser:\nHello".to_string())
+    );
+    assert_eq!(
+        executor
+            .ctx
+            .get(&["llm_response", "payload"])
+            .map(|v| v.as_string()),
+        Some("mock completion".to_string())
+    );
 }
 
 #[tokio::test]
@@ -461,8 +501,16 @@ async fn executor_llm_complete_forwards_provider_and_model_options() {
         ),
     ];
 
-    let _ = executor.run(&steps, None, None).await.expect("run should succeed");
-    let options = mock.last_options.lock().unwrap().clone().expect("options should be set");
+    let _ = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
+    let options = mock
+        .last_options
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("options should be set");
     assert_eq!(options.provider.as_deref(), Some("openai"));
     assert_eq!(options.model.as_deref(), Some("gpt-4"));
 }
@@ -474,7 +522,8 @@ async fn executor_script_run_puts_result_in_context() {
     ctx.set("x", ContextValue::Num(10.0));
     ctx.set("y", ContextValue::Num(2.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
+    let mut executor =
+        StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
 
     let steps = vec![
         step_node(
@@ -483,7 +532,10 @@ async fn executor_script_run_puts_result_in_context() {
             Step::ScriptRun(ScriptRunStep {
                 with: {
                     let mut m = IndexMap::new();
-                    m.insert("lang".to_string(), serde_yaml::Value::String("rhai".to_string()));
+                    m.insert(
+                        "lang".to_string(),
+                        serde_yaml::Value::String("rhai".to_string()),
+                    );
                     m.insert(
                         "source".to_string(),
                         serde_yaml::Value::String("x + y".to_string()),
@@ -508,7 +560,10 @@ async fn executor_script_run_puts_result_in_context() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => {
             let s = v.as_string();
@@ -553,9 +608,7 @@ async fn validator_script_rejects_payload_containing_unwrap() {
                 validate: Some(vec![mmm_dsl::ValidatorRule::Script {
                     rule: "script".to_string(),
                     lang: Some("rhai".to_string()),
-                    source: Some(
-                        "!llm_response.payload.contains(\"unwrap()\")".to_string(),
-                    ),
+                    source: Some("!llm_response.payload.contains(\"unwrap()\")".to_string()),
                 }]),
             }),
         ),
@@ -576,7 +629,11 @@ async fn validator_script_rejects_payload_containing_unwrap() {
     ];
 
     let result = executor.run(&steps, None, None).await;
-    assert!(result.is_err(), "expected validation to fail, got {:?}", result);
+    assert!(
+        result.is_err(),
+        "expected validation to fail, got {:?}",
+        result
+    );
 }
 
 #[tokio::test]
@@ -592,8 +649,14 @@ async fn executor_context_set_then_next_step_sees_value() {
             Step::ContextSet(ContextSetStep {
                 with: {
                     let mut m = IndexMap::new();
-                    m.insert("key".to_string(), serde_yaml::Value::String("foo".to_string()));
-                    m.insert("value".to_string(), serde_yaml::Value::String("bar".to_string()));
+                    m.insert(
+                        "key".to_string(),
+                        serde_yaml::Value::String("foo".to_string()),
+                    );
+                    m.insert(
+                        "value".to_string(),
+                        serde_yaml::Value::String("bar".to_string()),
+                    );
                     Some(m)
                 },
             }),
@@ -614,7 +677,10 @@ async fn executor_context_set_then_next_step_sees_value() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "bar"),
         _ => panic!("expected Replied, got {:?}", outcome),
@@ -627,7 +693,8 @@ async fn executor_loop_with_break_completes() {
     let mut ctx = StepContext::new();
     ctx.set("counter", ContextValue::Num(0.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
+    let mut executor =
+        StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
 
     let inner_steps = vec![
         step_node(
@@ -636,7 +703,10 @@ async fn executor_loop_with_break_completes() {
             Step::ScriptRun(ScriptRunStep {
                 with: {
                     let mut m = IndexMap::new();
-                    m.insert("lang".to_string(), serde_yaml::Value::String("rhai".to_string()));
+                    m.insert(
+                        "lang".to_string(),
+                        serde_yaml::Value::String("rhai".to_string()),
+                    );
                     m.insert(
                         "source".to_string(),
                         serde_yaml::Value::String("counter + 1".to_string()),
@@ -645,11 +715,7 @@ async fn executor_loop_with_break_completes() {
                 },
             }),
         ),
-        step_node(
-            "maybe-break",
-            None,
-            Step::LoopBreak,
-        ),
+        step_node("maybe-break", None, Step::LoopBreak),
     ];
 
     let steps = vec![
@@ -682,7 +748,10 @@ async fn executor_loop_with_break_completes() {
         ),
     ];
 
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "done"),
         _ => panic!("expected Replied, got {:?}", outcome),
@@ -703,11 +772,7 @@ impl ShellRunner for MockShellRunner {
         _working_dir: Option<&str>,
         _stdin: Option<&str>,
     ) -> Result<(String, String, i32), mmm_dsl::DslError> {
-        Ok((
-            self.stdout.clone(),
-            self.stderr.clone(),
-            self.exit_code,
-        ))
+        Ok((self.stdout.clone(), self.stderr.clone(), self.exit_code))
     }
 }
 
@@ -760,12 +825,18 @@ async fn executor_shell_exec_binds_stdout_stderr_exit_code() {
             }),
         ),
     ];
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "hello from shell"),
         _ => panic!("expected Replied with stdout, got {:?}", outcome),
     }
-    let bound = executor.ctx.get(&["shell_result"]).expect("shell_result should be set");
+    let bound = executor
+        .ctx
+        .get(&["shell_result"])
+        .expect("shell_result should be set");
     let m = match bound {
         ContextValue::Map(m) => m,
         _ => panic!("expected Map"),
@@ -881,9 +952,22 @@ async fn executor_shell_exec_logs_command_and_result_to_observer() {
         *observer.last_payload.lock().unwrap(),
         Some("echo hello".to_string())
     );
-    let result = observer.last_result.lock().unwrap().clone().expect("result should be set");
-    assert!(result.contains("exit_code=0"), "result should contain exit_code=0: {}", result);
-    assert!(result.contains("stdout_len=5"), "result should contain stdout_len=5: {}", result);
+    let result = observer
+        .last_result
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("result should be set");
+    assert!(
+        result.contains("exit_code=0"),
+        "result should contain exit_code=0: {}",
+        result
+    );
+    assert!(
+        result.contains("stdout_len=5"),
+        "result should contain stdout_len=5: {}",
+        result
+    );
 }
 
 struct MockMcpRegistry {
@@ -951,7 +1035,10 @@ async fn executor_mcp_call_binds_result() {
             }),
         ),
     ];
-    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "stub content"),
         _ => panic!("expected Replied with mcp result, got {:?}", outcome),

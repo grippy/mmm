@@ -76,8 +76,8 @@ impl PlanStateStore {
             .filter_map(|r| {
                 let state = str_to_plan_state(&r.state)?;
                 Some(SavedPlan {
-                    plan_id: PlanId::from_str(&r.plan_id),
-                    instance_id: InstanceId::from_str(&r.instance_id),
+                    plan_id: PlanId::from_stored_str(&r.plan_id),
+                    instance_id: InstanceId::from_stored_str(&r.instance_id),
                     plan_name: r.plan_name,
                     state,
                 })
@@ -105,7 +105,10 @@ impl PlanStateStore {
     ) -> Result<(), StateStoreError> {
         let mut plans = self.load_all()?;
         let instance_str = instance_id.as_str();
-        if let Some(p) = plans.iter_mut().find(|p| p.instance_id.as_str() == instance_str) {
+        if let Some(p) = plans
+            .iter_mut()
+            .find(|p| p.instance_id.as_str() == instance_str)
+        {
             p.state = state;
             self.write_all(&plans)
         } else {
@@ -121,7 +124,10 @@ impl PlanStateStore {
     ) -> Result<(), StateStoreError> {
         let mut plans = self.load_all()?;
         let instance_str = instance_id.as_str();
-        if let Some(p) = plans.iter_mut().find(|p| p.instance_id.as_str() == instance_str) {
+        if let Some(p) = plans
+            .iter_mut()
+            .find(|p| p.instance_id.as_str() == instance_str)
+        {
             p.state = state;
             self.write_all(&plans)
         } else {

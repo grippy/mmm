@@ -9,8 +9,8 @@ use indexmap::IndexMap;
 
 use crate::ast::{
     AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep,
-    FnCallStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep, ShellExecStep,
-    ScriptRunStep, Step, StepNode, TemplateExpr, ValidatorRule,
+    FnCallStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep, ScriptRunStep,
+    ShellExecStep, Step, StepNode, TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
@@ -406,10 +406,10 @@ impl StepExecutor {
         &mut self,
         node: &StepNode,
     ) -> Result<(StepOutcome, Option<StepLogDetails>), DslError> {
-        if let Some(ref cond) = node.condition {
-            if !self.ctx.eval_condition(cond)? {
-                return Ok((StepOutcome::Continue, None));
-            }
+        if let Some(ref cond) = node.condition
+            && !self.ctx.eval_condition(cond)?
+        {
+            return Ok((StepOutcome::Continue, None));
         }
 
         let (value, is_reply, log_details) = match &node.inner {
@@ -494,25 +494,22 @@ impl StepExecutor {
     }
 
     async fn exec_fn_call(&self, step: &FnCallStep) -> Result<ContextValue, DslError> {
-        let registry = self
-            .fn_registry
-            .as_ref()
-            .ok_or_else(|| DslError::Executor("fn.call requires a function registry".to_string()))?;
+        let registry = self.fn_registry.as_ref().ok_or_else(|| {
+            DslError::Executor("fn.call requires a function registry".to_string())
+        })?;
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
-        let name = render_with_key(&self.ctx, with, "fn")?
-            .ok_or_else(|| DslError::Executor("fn.call step must specify 'fn' in with".to_string()))?;
+        let name = render_with_key(&self.ctx, with, "fn")?.ok_or_else(|| {
+            DslError::Executor("fn.call step must specify 'fn' in with".to_string())
+        })?;
         let args = render_with_to_args(&self.ctx, with)?;
-        registry
-            .call(&name, args)
-            .await
-            .map_err(|e| match &e {
-                DslError::UnknownFunction(_) => e,
-                _ => DslError::FunctionCall {
-                    name: name.clone(),
-                    message: e.to_string(),
-                },
-            })
+        registry.call(&name, args).await.map_err(|e| match &e {
+            DslError::UnknownFunction(_) => e,
+            _ => DslError::FunctionCall {
+                name: name.clone(),
+                message: e.to_string(),
+            },
+        })
     }
 
     async fn exec_prompt_merge(&self, step: &PromptMergeStep) -> Result<ContextValue, DslError> {
@@ -535,8 +532,7 @@ impl StepExecutor {
             .ok_or_else(|| DslError::Executor("llm.complete requires an LLM runner".to_string()))?;
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
-        let prompt = render_with_key(&self.ctx, with, "prompt")?
-            .unwrap_or_else(|| String::new());
+        let prompt = render_with_key(&self.ctx, with, "prompt")?.unwrap_or_else(String::new);
         let system = render_with_key(&self.ctx, with, "system").ok().flatten();
         let options = StepExecutor::llm_options_from_with(&self.ctx, with)?;
         let response = runner
@@ -593,15 +589,13 @@ impl StepExecutor {
         engine.run(&source, &self.ctx)
     }
 
-    fn exec_agent_intervene(
-        &self,
-        step: &AgentInterveneStep,
-    ) -> Result<StepOutcome, DslError> {
+    fn exec_agent_intervene(&self, step: &AgentInterveneStep) -> Result<StepOutcome, DslError> {
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
         let prompt = render_with_key(&self.ctx, with, "prompt")?
             .unwrap_or_else(|| "How would you like to proceed?".to_string());
-        let kind = render_with_key(&self.ctx, with, "kind")?.unwrap_or_else(|| "choice".to_string());
+        let kind =
+            render_with_key(&self.ctx, with, "kind")?.unwrap_or_else(|| "choice".to_string());
         let mut choices = Vec::new();
         if let Some(serde_yaml::Value::Sequence(arr)) = with.get("choices") {
             for item in arr {
@@ -637,16 +631,15 @@ impl StepExecutor {
             .ok_or_else(|| DslError::Executor("shell.exec requires a shell runner".to_string()))?;
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
-        let command = render_with_key(&self.ctx, with, "command")?
-            .ok_or_else(|| DslError::Executor("shell.exec step must specify 'command' in with".to_string()))?;
-        let working_dir = render_with_key(&self.ctx, with, "working_dir").ok().flatten();
+        let command = render_with_key(&self.ctx, with, "command")?.ok_or_else(|| {
+            DslError::Executor("shell.exec step must specify 'command' in with".to_string())
+        })?;
+        let working_dir = render_with_key(&self.ctx, with, "working_dir")
+            .ok()
+            .flatten();
         let stdin = render_with_key(&self.ctx, with, "stdin").ok().flatten();
         let (stdout, stderr, exit_code) = runner
-            .run(
-                &command,
-                working_dir.as_deref(),
-                stdin.as_deref(),
-            )
+            .run(&command, working_dir.as_deref(), stdin.as_deref())
             .await?;
         let result_summary = format!(
             "exit_code={} stdout_len={} stderr_len={}",
@@ -662,10 +655,7 @@ impl StepExecutor {
         let mut m = IndexMap::new();
         m.insert("stdout".to_string(), ContextValue::String(stdout));
         m.insert("stderr".to_string(), ContextValue::String(stderr));
-        m.insert(
-            "exit_code".to_string(),
-            ContextValue::Num(exit_code as f64),
-        );
+        m.insert("exit_code".to_string(), ContextValue::Num(exit_code as f64));
         Ok((ContextValue::Map(m), Some(log_details)))
     }
 
@@ -676,8 +666,9 @@ impl StepExecutor {
             .ok_or_else(|| DslError::Executor("mcp.call requires an MCP registry".to_string()))?;
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
-        let tool = render_with_key(&self.ctx, with, "tool")?
-            .ok_or_else(|| DslError::Executor("mcp.call step must specify 'tool' in with".to_string()))?;
+        let tool = render_with_key(&self.ctx, with, "tool")?.ok_or_else(|| {
+            DslError::Executor("mcp.call step must specify 'tool' in with".to_string())
+        })?;
         let args = render_with_to_args_excluding(&self.ctx, with, "tool")?;
         registry.call(&tool, args).await
     }
@@ -688,17 +679,17 @@ impl StepExecutor {
         let mut last_value = ContextValue::Null;
 
         for _iter in 0..max_iter {
-            if let Some(ref break_expr) = loop_step.break_if {
-                if self.ctx.eval_condition(break_expr)? {
-                    break;
-                }
+            if let Some(ref break_expr) = loop_step.break_if
+                && self.ctx.eval_condition(break_expr)?
+            {
+                break;
             }
 
             for step in inner_steps {
-                if let Some(ref cond) = step.condition {
-                    if !self.ctx.eval_condition(cond)? {
-                        continue;
-                    }
+                if let Some(ref cond) = step.condition
+                    && !self.ctx.eval_condition(cond)?
+                {
+                    continue;
                 }
 
                 let (outcome, _log_details) = Box::pin(self.run_step(step)).await?;
@@ -713,7 +704,9 @@ impl StepExecutor {
                         }
                     }
                     StepOutcome::Break => return Ok(LoopOutcome::Value(last_value)),
-                    StepOutcome::Reply(v) => return Ok(LoopOutcome::Propagate(StepOutcome::Reply(v))),
+                    StepOutcome::Reply(v) => {
+                        return Ok(LoopOutcome::Propagate(StepOutcome::Reply(v)));
+                    }
                     StepOutcome::Intervene(r) => {
                         return Ok(LoopOutcome::Propagate(StepOutcome::Intervene(r)));
                     }
@@ -745,7 +738,8 @@ impl StepExecutor {
             }
             let key_rendered = self.ctx.render(&key_expr)?;
             let val_rendered = self.ctx.render(&val_expr)?;
-            self.ctx.set(&key_rendered, ContextValue::String(val_rendered));
+            self.ctx
+                .set(&key_rendered, ContextValue::String(val_rendered));
         } else {
             for (key, v) in with {
                 let s = v.as_str().map(String::from).unwrap_or_default();
@@ -768,10 +762,7 @@ fn validate_llm_response(
     script_engine: Option<&ScriptEngine>,
 ) -> Result<(), DslError> {
     let payload = match response {
-        ContextValue::Map(m) => m
-            .get("payload")
-            .map(|v| v.as_string())
-            .unwrap_or_default(),
+        ContextValue::Map(m) => m.get("payload").map(|v| v.as_string()).unwrap_or_default(),
         ContextValue::String(s) => s.clone(),
         _ => String::new(),
     };
@@ -785,7 +776,9 @@ fn validate_llm_response(
                     });
                 }
             }
-            ValidatorRule::PayloadMatches { pattern: Some(p), .. } => {
+            ValidatorRule::PayloadMatches {
+                pattern: Some(p), ..
+            } => {
                 if !payload.contains(p.as_str()) {
                     return Err(DslError::Validate {
                         rule: "payload_matches".to_string(),
@@ -793,7 +786,9 @@ fn validate_llm_response(
                     });
                 }
             }
-            ValidatorRule::PayloadNotMatches { pattern: Some(p), .. } => {
+            ValidatorRule::PayloadNotMatches {
+                pattern: Some(p), ..
+            } => {
                 if payload.contains(p.as_str()) {
                     return Err(DslError::Validate {
                         rule: "payload_not_matches".to_string(),
@@ -801,7 +796,9 @@ fn validate_llm_response(
                     });
                 }
             }
-            ValidatorRule::MaxLength { chars: Some(max), .. } => {
+            ValidatorRule::MaxLength {
+                chars: Some(max), ..
+            } => {
                 if payload.len() > *max {
                     return Err(DslError::Validate {
                         rule: "max_length".to_string(),
@@ -809,7 +806,9 @@ fn validate_llm_response(
                     });
                 }
             }
-            ValidatorRule::MinLength { chars: Some(min), .. } => {
+            ValidatorRule::MinLength {
+                chars: Some(min), ..
+            } => {
                 if payload.len() < *min {
                     return Err(DslError::Validate {
                         rule: "min_length".to_string(),
@@ -818,20 +817,13 @@ fn validate_llm_response(
                 }
             }
             ValidatorRule::Script {
-                source: Some(src),
-                ..
+                source: Some(src), ..
             } => {
                 let engine = script_engine.ok_or_else(|| {
-                    DslError::Executor(
-                        "validator script requires a script engine".to_string(),
-                    )
+                    DslError::Executor("validator script requires a script engine".to_string())
                 })?;
                 let empty_ctx = StepContext::new();
-                let ok = engine.run_bool(
-                    src,
-                    &empty_ctx,
-                    &[("llm_response", response.clone())],
-                )?;
+                let ok = engine.run_bool(src, &empty_ctx, &[("llm_response", response.clone())])?;
                 if !ok {
                     return Err(DslError::Validate {
                         rule: "script".to_string(),
@@ -857,7 +849,9 @@ fn role_for_step(node: &StepNode, ctx: &StepContext) -> Option<String> {
         Step::AgentSend(s) => {
             let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
             let with = s.with.as_ref().unwrap_or(&empty);
-            render_with_key_roles(ctx, with, "to").ok().and_then(|v| v.into_iter().next())
+            render_with_key_roles(ctx, with, "to")
+                .ok()
+                .and_then(|v| v.into_iter().next())
         }
         Step::AgentReceive(s) => s.from.clone(),
         Step::AgentReply(_) => None,
@@ -881,11 +875,9 @@ fn render_with_key(
         Some(v) => v,
         None => return Ok(None),
     };
-    let s = v.as_str().ok_or_else(|| {
-        DslError::Template {
-            expr: key.to_string(),
-            message: "expected string value".to_string(),
-        }
+    let s = v.as_str().ok_or_else(|| DslError::Template {
+        expr: key.to_string(),
+        message: "expected string value".to_string(),
     })?;
     let mut expr = TemplateExpr::from_raw(s.to_string());
     if expr.parts.is_empty() {

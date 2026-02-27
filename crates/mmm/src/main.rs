@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use mmm::{
-    run_orchestrator_loop, Config, OrchestratorCmd, OrchestratorResponse,
+use mmm::{Config, OrchestratorCmd, OrchestratorResponse, run_orchestrator_loop};
+use mmm_workspace::{
+    load_config, resolve_current_workspace, resolve_global_dir, workspace_content_root,
 };
-use mmm_workspace::{load_config, resolve_current_workspace, resolve_global_dir, workspace_content_root};
 use tokio::sync::mpsc;
 use tracing::info;
 
@@ -34,7 +34,8 @@ enum Command {
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()),
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("info".parse().unwrap()),
         )
         .init();
 
@@ -89,9 +90,7 @@ async fn main() {
                 Some(OrchestratorResponse::Run(result)) => {
                     info!(
                         "plan:{} instance:{} status:{:?}",
-                        result.plan_id,
-                        result.instance_id,
-                        result.status
+                        result.plan_id, result.instance_id, result.status
                     );
                 }
                 Some(OrchestratorResponse::Error(e)) => {

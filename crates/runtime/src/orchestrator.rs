@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 
 use mmm_dsl::{CompiledDefinition, LlmRunner};
 
-use crate::plan_agent::{run_plan_agent, AgentSpawner};
+use crate::plan_agent::{AgentSpawner, run_plan_agent};
 use crate::types::{InstanceId, PlanCmd, PlanId, PlanResult};
 
 /// Handle to a running plan: send commands; completion is observed via JoinSet.

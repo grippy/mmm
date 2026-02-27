@@ -44,7 +44,7 @@ pub struct LlmProfile {
     pub defaults: Option<LlmDefaults>,
 }
 
-/// Multi-provider LLM configuration (Section P).
+/// Multi-provider LLM configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LlmConfig {
@@ -144,7 +144,7 @@ defaults:
     llm: 60s
     shell: 120s
     agent_send: 300s
-# Optional: multi-LLM providers (Section P). Uncomment and set api_key_env to use.
+# Optional: multi-LLM providers. Uncomment and set api_key_env to use.
 # llm:
 #   default_provider: anthropic
 #   providers:
@@ -190,40 +190,46 @@ pub enum SnapshotError {
 
 /// Serializes the workspace DSL context for the factory (agents, plans, optional dsl_reference).
 pub fn snapshot(content_root: &Path) -> Result<WorkspaceSnapshot, SnapshotError> {
-    let mut out = WorkspaceSnapshot::default();
-    out.dsl_reference = "MMM DSL: plans have steps (run: agent.send, agent.receive, agent.reply, fn.call, etc.). Agents have role, tools (llm, shell).".to_string();
+    let dsl_reference =
+        "MMM DSL: plans have steps (run: agent.send, agent.receive, agent.reply, fn.call, etc.). Agents have role, tools (llm, shell).".to_string();
+    let mut out = WorkspaceSnapshot {
+        dsl_reference,
+        ..Default::default()
+    };
 
     let agents_dir = content_root.join("agents");
-    if agents_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&agents_dir) {
-            for e in entries.filter_map(|e| e.ok()) {
-                let p = e.path();
-                if p.extension().map_or(false, |ext| ext == "yaml" || ext == "yml") {
-                    if let Some(stem) = p.file_stem() {
-                        out.agents.push(SnapshotEntry {
-                            name: stem.to_string_lossy().to_string(),
-                            path: p.display().to_string(),
-                        });
-                    }
-                }
+    if agents_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&agents_dir)
+    {
+        for e in entries.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.extension()
+                .is_some_and(|ext| ext == "yaml" || ext == "yml")
+                && let Some(stem) = p.file_stem()
+            {
+                out.agents.push(SnapshotEntry {
+                    name: stem.to_string_lossy().to_string(),
+                    path: p.display().to_string(),
+                });
             }
         }
     }
     out.agents.sort_by(|a, b| a.name.cmp(&b.name));
 
     let plans_dir = content_root.join("plans");
-    if plans_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&plans_dir) {
-            for e in entries.filter_map(|e| e.ok()) {
-                let p = e.path();
-                if p.extension().map_or(false, |ext| ext == "yaml" || ext == "yml") {
-                    if let Some(stem) = p.file_stem() {
-                        out.plans.push(SnapshotEntry {
-                            name: stem.to_string_lossy().to_string(),
-                            path: p.display().to_string(),
-                        });
-                    }
-                }
+    if plans_dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&plans_dir)
+    {
+        for e in entries.filter_map(|e| e.ok()) {
+            let p = e.path();
+            if p.extension()
+                .is_some_and(|ext| ext == "yaml" || ext == "yml")
+                && let Some(stem) = p.file_stem()
+            {
+                out.plans.push(SnapshotEntry {
+                    name: stem.to_string_lossy().to_string(),
+                    path: p.display().to_string(),
+                });
             }
         }
     }
@@ -285,9 +291,8 @@ pub fn resolve_plan_path(
         None => return Err(PlanResolutionError::MissingTarget),
     };
 
-    let looks_like_path = target.contains(std::path::MAIN_SEPARATOR)
-        || target.contains('/')
-        || target.contains('\\');
+    let looks_like_path =
+        target.contains(std::path::MAIN_SEPARATOR) || target.contains('/') || target.contains('\\');
     let path_buf = PathBuf::from(target);
     let is_existing_file = path_buf.is_file();
 
@@ -332,9 +337,13 @@ pub fn list_plan_names(workspace_root: &Path) -> Result<Vec<String>, ListPlansEr
         .filter(|e| {
             e.path()
                 .extension()
-                .map_or(false, |ext| ext == "yaml" || ext == "yml")
+                .is_some_and(|ext| ext == "yaml" || ext == "yml")
         })
-        .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .filter_map(|e| {
+            e.path()
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+        })
         .collect();
     names.sort();
     Ok(names)
@@ -381,13 +390,17 @@ pub fn init_workspace(root: &Path, global: bool) -> Result<(), InitError> {
     }
     let config_path = content_root.join(CONFIG_FILE);
     if !config_path.exists() {
-        std::fs::create_dir_all(content_root.join("config")).map_err(|source| InitError::CreateDir {
-            path: content_root.join("config"),
-            source,
+        std::fs::create_dir_all(content_root.join("config")).map_err(|source| {
+            InitError::CreateDir {
+                path: content_root.join("config"),
+                source,
+            }
         })?;
-        std::fs::write(&config_path, DEFAULT_WORKSPACE_YAML).map_err(|source| InitError::WriteConfig {
-            path: config_path.clone(),
-            source,
+        std::fs::write(&config_path, DEFAULT_WORKSPACE_YAML).map_err(|source| {
+            InitError::WriteConfig {
+                path: config_path.clone(),
+                source,
+            }
         })?;
     }
     Ok(())
@@ -441,7 +454,10 @@ mod tests {
 
         let got = resolve_global_dir();
         assert!(got.starts_with(&home));
-        assert_eq!(got.file_name().and_then(|p| p.to_str()), Some(WORKSPACE_MARKER));
+        assert_eq!(
+            got.file_name().and_then(|p| p.to_str()),
+            Some(WORKSPACE_MARKER)
+        );
 
         unsafe {
             if let Some(p) = prev {
@@ -473,7 +489,11 @@ mod tests {
 
         let config = load_config(&content).expect("config should load");
         assert!(config.defaults.is_some());
-        let timeouts = config.defaults.as_ref().and_then(|d| d.timeouts.as_ref()).unwrap();
+        let timeouts = config
+            .defaults
+            .as_ref()
+            .and_then(|d| d.timeouts.as_ref())
+            .unwrap();
         assert_eq!(timeouts.llm.as_deref(), Some("60s"));
         assert_eq!(timeouts.shell.as_deref(), Some("120s"));
         assert_eq!(timeouts.agent_send.as_deref(), Some("300s"));
@@ -521,7 +541,8 @@ mod tests {
 
         init_workspace(root, false).expect("init");
 
-        let contents = std::fs::read_to_string(content.join("config/workspace.yaml")).expect("read");
+        let contents =
+            std::fs::read_to_string(content.join("config/workspace.yaml")).expect("read");
         assert_eq!(contents, custom);
     }
 
@@ -550,7 +571,11 @@ llm:
         let config: WorkspaceConfig = serde_yaml::from_str(yaml).expect("parse");
         assert!(config.defaults.is_some());
         assert_eq!(
-            config.defaults.as_ref().and_then(|d| d.timeouts.as_ref()).and_then(|t| t.llm.as_deref()),
+            config
+                .defaults
+                .as_ref()
+                .and_then(|d| d.timeouts.as_ref())
+                .and_then(|t| t.llm.as_deref()),
             Some("30s")
         );
         let llm = config.llm.as_ref().expect("llm config");
@@ -659,7 +684,8 @@ llm:
         init_workspace(root, false).expect("init");
         let content = root.join(WORKSPACE_MARKER);
 
-        let path = write_content(&content, "agents/new-agent.yaml", "name: new-agent\n").expect("write");
+        let path =
+            write_content(&content, "agents/new-agent.yaml", "name: new-agent\n").expect("write");
         assert!(path.is_file());
         assert!(path.to_string_lossy().contains("new-agent"));
         let read = std::fs::read_to_string(&path).expect("read");

@@ -45,7 +45,10 @@ fn main() {
                 Ok(()) => {
                     println!("Created config, agents, plans, lib, logs, functions.");
                     if !global {
-                        println!("Marker .mmm created; {} is now a workspace.", root.display());
+                        println!(
+                            "Marker .mmm created; {} is now a workspace.",
+                            root.display()
+                        );
                     }
                 }
                 Err(e) => {

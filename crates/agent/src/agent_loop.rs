@@ -48,7 +48,11 @@ pub async fn run_agent_loop(mut config: AgentLoopConfig) {
         let prompt = match render_template(&ctx, &config.user_prompt) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!("agent {} template render failed: {:?}, using payload", agent_id, e);
+                tracing::warn!(
+                    "agent {} template render failed: {:?}, using payload",
+                    agent_id,
+                    e
+                );
                 msg.payload.clone()
             }
         };
@@ -66,8 +70,8 @@ pub async fn run_agent_loop(mut config: AgentLoopConfig) {
             format!("ack: {}", msg.payload)
         };
 
-        let reply = Message::new(agent_id.clone(), MessageKind::Result, result)
-            .with_correlation_id(msg.id);
+        let reply =
+            Message::new(agent_id.clone(), MessageKind::Result, result).with_correlation_id(msg.id);
         if config.reply_tx.send(reply).await.is_err() {
             break;
         }
@@ -124,11 +128,7 @@ mod tests {
             Arc::new(StubEcho),
         ];
         let config = AgentLoopConfig {
-            agent_id: mmm_runtime::AgentId::new(
-                mmm_runtime::PlanId::from_plan_name("p"),
-                "a",
-                1,
-            ),
+            agent_id: mmm_runtime::AgentId::new(mmm_runtime::PlanId::from_plan_name("p"), "a", 1),
             inbox: inbox_rx,
             reply_tx,
             system_prompt: None,

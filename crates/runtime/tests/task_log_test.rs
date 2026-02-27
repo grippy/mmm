@@ -1,8 +1,8 @@
 //! Tests for task log: write entries, parse, replay (Section H).
 
 use mmm_runtime::{
-    plan_log_dir, replay_tasks_log, replay_from_log_dir, InstanceId, PlanId, TaskId, TaskLog,
-    TaskState, write_state_snapshot, load_state_snapshot,
+    InstanceId, PlanId, TaskId, TaskLog, TaskState, load_state_snapshot, plan_log_dir,
+    replay_from_log_dir, replay_tasks_log, write_state_snapshot,
 };
 
 #[test]
@@ -20,7 +20,14 @@ fn task_log_write_three_entries_read_and_parse() {
         .log_event("step-a", "@coder-1-abcd", "Running", None, None, None)
         .expect("write Running");
     task_log
-        .log_event("step-a", "@coder-1-abcd", "Completed", None, Some("ok".into()), None)
+        .log_event(
+            "step-a",
+            "@coder-1-abcd",
+            "Completed",
+            None,
+            Some("ok".into()),
+            None,
+        )
         .expect("write Completed");
 
     let log_path = plan_log_dir(content_root, &plan_id, &instance_id).join("tasks.log");
@@ -30,10 +37,22 @@ fn task_log_write_three_entries_read_and_parse() {
 
     for (i, event) in ["Delegated", "Running", "Completed"].iter().enumerate() {
         let entry: serde_json::Value = serde_json::from_str(lines[i]).expect("parse JSON");
-        assert_eq!(entry.get("plan_id").and_then(|v| v.as_str()), Some(plan_id.as_ref()));
-        assert_eq!(entry.get("instance_id").and_then(|v| v.as_str()), Some(instance_id.as_ref()));
-        assert_eq!(entry.get("task_id").and_then(|v| v.as_str()), Some("step-a"));
-        assert_eq!(entry.get("agent_id").and_then(|v| v.as_str()), Some("@coder-1-abcd"));
+        assert_eq!(
+            entry.get("plan_id").and_then(|v| v.as_str()),
+            Some(plan_id.as_ref())
+        );
+        assert_eq!(
+            entry.get("instance_id").and_then(|v| v.as_str()),
+            Some(instance_id.as_ref())
+        );
+        assert_eq!(
+            entry.get("task_id").and_then(|v| v.as_str()),
+            Some("step-a")
+        );
+        assert_eq!(
+            entry.get("agent_id").and_then(|v| v.as_str()),
+            Some("@coder-1-abcd")
+        );
         assert_eq!(entry.get("event").and_then(|v| v.as_str()), Some(*event));
         assert!(entry.get("ts").is_some());
     }

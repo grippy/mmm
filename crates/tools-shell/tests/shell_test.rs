@@ -7,5 +7,9 @@ use mmm_tools_shell::ShellTool;
 async fn shell_tool_echo_hello_captures_stdout() {
     let tool = ShellTool::new();
     let out = tool.run("echo hello").await.expect("run");
-    assert!(out.contains("hello"), "stdout should contain 'hello', got: {:?}", out);
+    assert!(
+        out.contains("hello"),
+        "stdout should contain 'hello', got: {:?}",
+        out
+    );
 }

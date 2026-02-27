@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mmm::{
-    list_plans, run_orchestrator_loop, run_plan, Config, OrchestratorCmd, OrchestratorResponse,
+    Config, OrchestratorCmd, OrchestratorResponse, list_plans, run_orchestrator_loop, run_plan,
 };
-use mmm_dsl::{parse_file, resolve, DefinitionKind, FileLoader};
-use mmm_runtime::{plan_log_dir, AgentSpawnSpec, PlanCmd, PlanManager, PlanStatus};
+use mmm_dsl::{DefinitionKind, FileLoader, parse_file, resolve};
+use mmm_runtime::{AgentSpawnSpec, PlanCmd, PlanManager, PlanStatus, plan_log_dir};
 use mmm_workspace::init_workspace;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -94,11 +94,19 @@ async fn run_plan_by_name_in_workspace_completes_and_writes_task_log() {
 
     let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
     let tasks_log = log_dir.join("tasks.log");
-    assert!(tasks_log.is_file(), "tasks.log should exist at {:?}", tasks_log);
+    assert!(
+        tasks_log.is_file(),
+        "tasks.log should exist at {:?}",
+        tasks_log
+    );
     let contents = std::fs::read_to_string(&tasks_log).expect("read tasks.log");
     let has_expected = contents.contains("\"event\":\"Completed\"")
         || contents.contains("\"event\":\"Delegated\"");
-    assert!(has_expected, "tasks.log should contain Completed or Delegated events: {}", contents);
+    assert!(
+        has_expected,
+        "tasks.log should contain Completed or Delegated events: {}",
+        contents
+    );
 }
 
 #[tokio::test]
@@ -133,7 +141,11 @@ async fn run_plan_via_library_completes_and_writes_task_log() {
     let content_root = root.join(".mmm");
     let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
     let tasks_log = log_dir.join("tasks.log");
-    assert!(tasks_log.is_file(), "tasks.log should exist at {:?}", tasks_log);
+    assert!(
+        tasks_log.is_file(),
+        "tasks.log should exist at {:?}",
+        tasks_log
+    );
 }
 
 #[tokio::test]
@@ -154,7 +166,11 @@ async fn run_plan_with_shell_exec_writes_traceable_task_log() {
     let content_root = root.join(".mmm");
     let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
     let tasks_log = log_dir.join("tasks.log");
-    assert!(tasks_log.is_file(), "tasks.log should exist at {:?}", tasks_log);
+    assert!(
+        tasks_log.is_file(),
+        "tasks.log should exist at {:?}",
+        tasks_log
+    );
 
     let contents = std::fs::read_to_string(&tasks_log).expect("read tasks.log");
     let run_shell_completed = contents
@@ -164,13 +180,17 @@ async fn run_plan_with_shell_exec_writes_traceable_task_log() {
             entry.get("task_id").and_then(|v| v.as_str()) == Some("run-shell")
                 && entry.get("event").and_then(|v| v.as_str()) == Some("Completed")
         });
-    let entry = run_shell_completed.expect("tasks.log should contain Completed entry for run-shell");
+    let entry =
+        run_shell_completed.expect("tasks.log should contain Completed entry for run-shell");
     assert_eq!(
         entry.get("payload").and_then(|v| v.as_str()),
         Some("echo hello from shell"),
         "Completed entry should have payload = command"
     );
-    let result_str = entry.get("result").and_then(|v| v.as_str()).expect("result should be set");
+    let result_str = entry
+        .get("result")
+        .and_then(|v| v.as_str())
+        .expect("result should be set");
     assert!(
         result_str.contains("exit_code=0"),
         "result should contain exit_code=0: {}",

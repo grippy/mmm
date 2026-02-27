@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use mmm_agent::{run_agent_loop, AgentLoopConfig, StubConstant, StubEcho};
+use mmm_agent::{AgentLoopConfig, StubConstant, StubEcho, run_agent_loop};
 use mmm_runtime::{AgentId, Message, MessageKind, PlanId, Tool};
 use tokio::sync::mpsc;
 

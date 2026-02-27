@@ -25,9 +25,12 @@ pub fn ready_set(
         if *state != TaskState::Created {
             continue;
         }
-        let all_deps_completed = dep_list
-            .iter()
-            .all(|d| states.get(d).map(|s| *s == TaskState::Completed).unwrap_or(false));
+        let all_deps_completed = dep_list.iter().all(|d| {
+            states
+                .get(d)
+                .map(|s| *s == TaskState::Completed)
+                .unwrap_or(false)
+        });
         if all_deps_completed {
             ready.push(task_id.clone());
         }

@@ -8,24 +8,23 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use mmm_agent::{run_agent_loop, AgentLoopConfig, StubEcho};
+use mmm_agent::{AgentLoopConfig, StubEcho, run_agent_loop};
 use mmm_dsl::{
-    parse_file, resolve, ContextValue, DslError, LlmCompleteOptions, LlmRunner, CompiledDefinition,
-    DefinitionKind, FileLoader,
+    CompiledDefinition, ContextValue, DefinitionKind, DslError, FileLoader, LlmCompleteOptions,
+    LlmRunner, parse_file, resolve,
 };
 use mmm_runtime::{
-    AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, PlanState, PlanStateStore,
-    Tool,
+    AgentSpawnSpec, InstanceId, PlanCmd, PlanManager, PlanResult, PlanState, PlanStateStore, Tool,
 };
 use mmm_tools_llm::{LlmCallParams, LlmTool, ProviderType};
 use mmm_tools_shell::ShellTool;
 use mmm_workspace::{
-    load_config, resolve_current_workspace, resolve_plan_path as ws_resolve_plan_path,
-    list_plan_names as ws_list_plan_names, workspace_content_root, ListPlansError as WsListPlansError,
-    PlanResolutionError, WorkspaceConfig,
+    ListPlansError as WsListPlansError, PlanResolutionError, WorkspaceConfig,
+    list_plan_names as ws_list_plan_names, load_config, resolve_current_workspace,
+    resolve_plan_path as ws_resolve_plan_path, workspace_content_root,
 };
 use tokio::sync::mpsc;
-use tokio::time::{timeout, Duration as TokioDuration};
+use tokio::time::{Duration as TokioDuration, timeout};
 
 /// Runtime configuration: workspace root, content root, cwd, and run timeout.
 /// Tool config (timeouts, etc.) is loaded from content_root when building the spawner.
@@ -212,45 +211,39 @@ pub async fn run_orchestrator_loop(
     let running: Arc<tokio::sync::Mutex<HashMap<InstanceId, (String, Instant)>>> =
         Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let mut pending_run: Option<InstanceId> = None;
-    let mut heartbeat_check = tokio::time::interval(TokioDuration::from_secs(HEARTBEAT_CHECK_INTERVAL_SECS));
+    let mut heartbeat_check =
+        tokio::time::interval(TokioDuration::from_secs(HEARTBEAT_CHECK_INTERVAL_SECS));
     heartbeat_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Startup recovery: restart plans that were Running or Recovering.
-    if let (Some(store), Some(content_root)) = (&state_store, &config.content_root) {
-        if let Ok(saved) = store.load_all() {
-            for plan in saved {
-                if plan.state != PlanState::Running && plan.state != PlanState::Recovering {
-                    continue;
-                }
-                let plan_name = plan.plan_name.clone();
-                let instance_id = plan.instance_id.clone();
-                match ws_resolve_plan_path(&config.cwd, Some(&plan_name)) {
+    if let (Some(store), Some(content_root)) = (&state_store, &config.content_root)
+        && let Ok(saved) = store.load_all()
+    {
+        for plan in saved {
+            if plan.state != PlanState::Running && plan.state != PlanState::Recovering {
+                continue;
+            }
+            let plan_name = plan.plan_name.clone();
+            let instance_id = plan.instance_id.clone();
+            match ws_resolve_plan_path(&config.cwd, Some(&plan_name)) {
+                Err(_) => continue,
+                Ok((path, _content_root_resolved)) => match load_plan(&path) {
                     Err(_) => continue,
-                    Ok((path, _content_root_resolved)) => {
-                        match load_plan(&path) {
-                            Err(_) => continue,
-                            Ok(compiled) => {
-                                let (id, handle) = plan_manager.start_plan_with_instance(
-                                    compiled,
-                                    instance_id.clone(),
-                                    Some(content_root.clone()),
-                                );
-                                if handle.send_cmd(PlanCmd::Start).await.is_ok() {
-                                    if let Some(ref store_inner) = state_store {
-                                        let _ = store_inner.set_state_by_instance(
-                                            &id,
-                                            PlanState::Recovering,
-                                        );
-                                    }
-                                    running
-                                        .lock()
-                                        .await
-                                        .insert(id, (plan_name, Instant::now()));
-                                }
+                    Ok(compiled) => {
+                        let (id, handle) = plan_manager.start_plan_with_instance(
+                            compiled,
+                            instance_id.clone(),
+                            Some(content_root.clone()),
+                        );
+                        if handle.send_cmd(PlanCmd::Start).await.is_ok() {
+                            if let Some(ref store_inner) = state_store {
+                                let _ =
+                                    store_inner.set_state_by_instance(&id, PlanState::Recovering);
                             }
+                            running.lock().await.insert(id, (plan_name, Instant::now()));
                         }
                     }
-                }
+                },
             }
         }
     }
@@ -426,9 +419,9 @@ fn resolve_llm_config(
         })
         .unwrap_or_else(|| "anthropic".to_string());
 
-    let (api_key, model, base_url, defaults) = if let Some(ref wc) = workspace_config {
+    let (api_key, model, base_url, defaults) = if let Some(wc) = workspace_config {
         if let Some(ref llm) = wc.llm {
-            if let Some(ref prov) = llm.providers.get(&provider_name) {
+            if let Some(prov) = llm.providers.get(&provider_name) {
                 let api_key = prov
                     .api_key_env
                     .as_ref()
@@ -445,7 +438,8 @@ fn resolve_llm_config(
                 let base_url = wc.llm_endpoint.clone();
                 (api_key, model, base_url, None)
             } else {
-                let api_key = std::env::var(format!("{}_API_KEY", provider_name.to_uppercase())).ok();
+                let api_key =
+                    std::env::var(format!("{}_API_KEY", provider_name.to_uppercase())).ok();
                 (api_key, model_override.map(String::from), None, None)
             }
         } else if provider_name == "anthropic" {
@@ -466,18 +460,18 @@ fn resolve_llm_config(
 
     let call_params = if temperature_override.is_some() || max_tokens_override.is_some() {
         Some(LlmCallParams {
-            temperature: temperature_override.or_else(|| defaults.as_ref().and_then(|d| d.temperature)),
-            max_tokens: max_tokens_override.or_else(|| defaults.as_ref().and_then(|d| d.max_tokens)),
+            temperature: temperature_override
+                .or_else(|| defaults.as_ref().and_then(|d| d.temperature)),
+            max_tokens: max_tokens_override
+                .or_else(|| defaults.as_ref().and_then(|d| d.max_tokens)),
             top_p: defaults.as_ref().and_then(|d| d.top_p),
         })
-    } else if let Some(ref d) = defaults {
-        Some(LlmCallParams {
+    } else {
+        defaults.as_ref().map(|d| LlmCallParams {
             temperature: d.temperature,
             max_tokens: d.max_tokens,
             top_p: d.top_p,
         })
-    } else {
-        None
     };
 
     Ok(ResolvedLlmConfig {
@@ -528,7 +522,10 @@ impl LlmRunner for MmmLlmRunner {
             .await
             .map_err(|e| DslError::Executor(format!("LLM complete: {}", e.0)))?;
         let mut m = IndexMap::new();
-        m.insert("type".to_string(), ContextValue::String("result".to_string()));
+        m.insert(
+            "type".to_string(),
+            ContextValue::String("result".to_string()),
+        );
         m.insert("payload".to_string(), ContextValue::String(payload.clone()));
         m.insert("prompt".to_string(), ContextValue::String(user.to_string()));
         Ok(ContextValue::Map(m))
@@ -540,15 +537,9 @@ fn build_llm_runner(content_root: Option<&Path>) -> Option<Arc<dyn LlmRunner>> {
     let runner: Arc<dyn LlmRunner> = Arc::new(MmmLlmRunner {
         workspace_config: workspace_config.clone(),
     });
-    let resolved = resolve_llm_config(
-        workspace_config.as_ref(),
-        None,
-        None,
-        None,
-        None,
-    );
-    if let Ok(r) = resolved {
-        if LlmTool::with_provider_name(
+    let resolved = resolve_llm_config(workspace_config.as_ref(), None, None, None, None);
+    if let Ok(r) = resolved
+        && LlmTool::with_provider_name(
             &r.provider_name,
             r.api_key.clone(),
             r.model.clone(),
@@ -557,20 +548,10 @@ fn build_llm_runner(content_root: Option<&Path>) -> Option<Arc<dyn LlmRunner>> {
             r.call_params.clone(),
         )
         .is_ok()
-        {
-            return Some(runner);
-        }
-    }
-    if LlmTool::new(
-        ProviderType::Anthropic,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .is_ok()
     {
+        return Some(runner);
+    }
+    if LlmTool::new(ProviderType::Anthropic, None, None, None, None, None).is_ok() {
         Some(runner)
     } else {
         tracing::debug!("LLM runner not available (no API key?)");
@@ -610,7 +591,9 @@ fn build_tools(
                     .and_then(|m| m.get("model"))
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                let temperature = map.and_then(|m| m.get("temperature")).and_then(|v| v.as_f64());
+                let temperature = map
+                    .and_then(|m| m.get("temperature"))
+                    .and_then(|v| v.as_f64());
                 let max_tokens = map
                     .and_then(|m| m.get("max_tokens"))
                     .and_then(|v| v.as_u64().map(|n| n as u32));
@@ -632,7 +615,10 @@ fn build_tools(
                     ) {
                         tools.push(Arc::new(t));
                     } else {
-                        tracing::warn!("LLM tool skipped (no API key for provider {:?}?)", r.provider_name);
+                        tracing::warn!(
+                            "LLM tool skipped (no API key for provider {:?}?)",
+                            r.provider_name
+                        );
                     }
                 } else if let Ok(t) = LlmTool::new(
                     ProviderType::Anthropic,
@@ -648,9 +634,7 @@ fn build_tools(
                 }
             }
             "shell" => {
-                tools.push(Arc::new(
-                    ShellTool::new().with_timeout(Some(shell_timeout)),
-                ));
+                tools.push(Arc::new(ShellTool::new().with_timeout(Some(shell_timeout))));
             }
             _ => {}
         }
