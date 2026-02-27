@@ -9,8 +9,8 @@ use indexmap::IndexMap;
 
 use crate::ast::{
     AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep,
-    FnCallStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep, ScriptRunStep,
-    ShellExecStep, Step, StepNode, TemplateExpr, ValidatorRule,
+    FnCallStep, FnReturnStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep,
+    ScriptRunStep, ShellExecStep, Step, StepNode, TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
@@ -417,12 +417,18 @@ impl StepExecutor {
             Step::AgentReceive(s) => (self.exec_agent_receive(s).await?, false, None),
             Step::AgentReply(s) => (self.exec_agent_reply(s)?, true, None),
             Step::FnCall(s) => (self.exec_fn_call(s).await?, false, None),
+            Step::FnReturn(s) => (self.exec_fn_return(s)?, true, None),
             Step::PromptMerge(s) => (self.exec_prompt_merge(s).await?, false, None),
             Step::LlmComplete(s) => (self.exec_llm_complete(s).await?, false, None),
             Step::ScriptRun(s) => (self.exec_script(s).await?, false, None),
             Step::ContextSet(s) => (self.exec_context_set(s)?, false, None),
             Step::ShellExec(s) => {
-                let (v, details) = self.exec_shell_exec(s).await?;
+                let (v, details, pipe_into) = self.exec_shell_exec(s).await?;
+                if let Some(into_map) = pipe_into {
+                    for (k, val) in into_map {
+                        self.ctx.set(&k, ContextValue::String(val));
+                    }
+                }
                 (v, false, details)
             }
             Step::McpCall(s) => (self.exec_mcp_call(s).await?, false, None),
@@ -438,8 +444,10 @@ impl StepExecutor {
                 }
             }
             Step::LoopBreak => return Ok((StepOutcome::Break, None)),
-            _ => {
-                return Err(DslError::UnimplementedStep(format!("{:?}", node.inner)));
+            Step::UseSequence(_) => {
+                return Err(DslError::UnimplementedStep(
+                    "UseSequence should be expanded by resolver".to_string(),
+                ));
             }
         };
 
@@ -510,6 +518,14 @@ impl StepExecutor {
                 message: e.to_string(),
             },
         })
+    }
+
+    /// Renders `with.value` and returns it as the function return value (StepOutcome::Reply).
+    fn exec_fn_return(&self, step: &FnReturnStep) -> Result<ContextValue, DslError> {
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let value = render_with_key(&self.ctx, with, "value")?.unwrap_or_default();
+        Ok(ContextValue::String(value))
     }
 
     async fn exec_prompt_merge(&self, step: &PromptMergeStep) -> Result<ContextValue, DslError> {
@@ -624,7 +640,14 @@ impl StepExecutor {
     async fn exec_shell_exec(
         &self,
         step: &ShellExecStep,
-    ) -> Result<(ContextValue, Option<StepLogDetails>), DslError> {
+    ) -> Result<
+        (
+            ContextValue,
+            Option<StepLogDetails>,
+            Option<IndexMap<String, String>>,
+        ),
+        DslError,
+    > {
         let runner = self
             .shell_runner
             .as_ref()
@@ -653,10 +676,41 @@ impl StepExecutor {
             reason: None,
         };
         let mut m = IndexMap::new();
-        m.insert("stdout".to_string(), ContextValue::String(stdout));
-        m.insert("stderr".to_string(), ContextValue::String(stderr));
+        m.insert("stdout".to_string(), ContextValue::String(stdout.clone()));
+        m.insert("stderr".to_string(), ContextValue::String(stderr.clone()));
         m.insert("exit_code".to_string(), ContextValue::Num(exit_code as f64));
-        Ok((ContextValue::Map(m), Some(log_details)))
+
+        // Pipe capture (into): accumulate stream into named context vars. Forward (to) is stub/best-effort.
+        let pipe_into = step.pipe.as_ref().and_then(|pipe| {
+            let mut into_map = IndexMap::new();
+            for (stream_key, targets) in pipe.iter() {
+                let content = match stream_key.as_str() {
+                    "stdout" => &stdout,
+                    "stderr" => &stderr,
+                    _ => continue,
+                };
+                let targets = match targets.as_slice() {
+                    [] => continue,
+                    _ => targets,
+                };
+                for target in targets {
+                    if let Some(mapping) = target.as_mapping()
+                        && let Some(var_val) = mapping.get("into")
+                        && let Some(var_name) = var_val.as_str()
+                    {
+                        into_map.insert(var_name.to_string(), content.clone());
+                    }
+                    // to: <agent> and level: ignored for this section (stub)
+                }
+            }
+            if into_map.is_empty() {
+                None
+            } else {
+                Some(into_map)
+            }
+        });
+
+        Ok((ContextValue::Map(m), Some(log_details), pipe_into))
     }
 
     async fn exec_mcp_call(&self, step: &McpCallStep) -> Result<ContextValue, DslError> {

@@ -300,6 +300,7 @@ fn parse_step_node(v: &serde_yaml::Value, _file: &Path) -> Result<StepNode, Stri
             "agent.reply" => Step::AgentReply(AgentReplyStep { with }),
             "agent.intervene" => Step::AgentIntervene(AgentInterveneStep { with }),
             "fn.call" => Step::FnCall(FnCallStep { with }),
+            "fn.return" => Step::FnReturn(FnReturnStep { with }),
             "mcp.call" => Step::McpCall(McpCallStep { with }),
             "script.run" => Step::ScriptRun(ScriptRunStep { with }),
             "context.set" => Step::ContextSet(ContextSetStep { with }),

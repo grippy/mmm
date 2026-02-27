@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_dsl::{
     AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue, ExecutorBackend,
-    ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteOptions, LlmCompleteStep, LlmRunner,
-    LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep, ScriptEngine, ScriptRunStep,
-    ShellExecStep, ShellRunner, Step, StepContext, StepExecutor, StepNode, StepObserver,
+    ExecutorOutcome, FnCallStep, FnReturnStep, FunctionRegistry, LlmCompleteOptions,
+    LlmCompleteStep, LlmRunner, LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep,
+    ScriptEngine, ScriptRunStep, ShellExecStep, ShellRunner, Step, StepContext, StepExecutor,
+    StepNode, StepObserver,
 };
 use std::sync::Arc;
 
@@ -758,6 +759,36 @@ async fn executor_loop_with_break_completes() {
     }
 }
 
+#[tokio::test]
+async fn executor_fn_return_returns_rendered_value() {
+    let backend = Arc::new(MockBackend::new("", ""));
+    let mut ctx = StepContext::new();
+    ctx.set("x", ContextValue::String("returned_foo".to_string()));
+    let mut executor = StepExecutor::new(ctx, backend, None, None, None, None, None);
+    let steps = vec![step_node(
+        "return",
+        None,
+        Step::FnReturn(FnReturnStep {
+            with: {
+                let mut m = IndexMap::new();
+                m.insert(
+                    "value".to_string(),
+                    serde_yaml::Value::String("{{ x }}".to_string()),
+                );
+                Some(m)
+            },
+        }),
+    )];
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "returned_foo"),
+        _ => panic!("expected Replied with value, got {:?}", outcome),
+    }
+}
+
 struct MockShellRunner {
     stdout: String,
     stderr: String,
@@ -848,6 +879,96 @@ async fn executor_shell_exec_binds_stdout_stderr_exit_code() {
     assert_eq!(
         m.get("stderr").map(|v| v.as_string()),
         Some("warn".to_string())
+    );
+    match m.get("exit_code") {
+        Some(ContextValue::Num(n)) => assert_eq!(*n, 0.0),
+        _ => panic!("expected exit_code 0"),
+    }
+}
+
+#[tokio::test]
+async fn executor_shell_exec_pipe_into_binds_stderr_to_context_var() {
+    let backend = Arc::new(MockBackend::new("", ""));
+    let ctx = StepContext::new();
+    let shell_runner = Arc::new(MockShellRunner {
+        stdout: "out".to_string(),
+        stderr: "stderr content".to_string(),
+        exit_code: 0,
+    });
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        Some(shell_runner),
+        None,
+    );
+    let pipe_target: serde_yaml::Value = serde_yaml::from_str("{ into: err }").unwrap();
+    let mut pipe = IndexMap::new();
+    pipe.insert("stderr".to_string(), vec![pipe_target]);
+    let steps = vec![
+        step_node(
+            "run-shell",
+            Some("shell_result"),
+            Step::ShellExec(ShellExecStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "command".to_string(),
+                        serde_yaml::Value::String("echo test".to_string()),
+                    );
+                    Some(m)
+                },
+                pipe: Some(pipe),
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ err }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "stderr content"),
+        _ => panic!(
+            "expected Replied with pipe-captured stderr, got {:?}",
+            outcome
+        ),
+    }
+    let bound = executor
+        .ctx
+        .get(&["err"])
+        .expect("err should be set from pipe.into");
+    assert_eq!(bound.as_string(), "stderr content");
+    let result = executor
+        .ctx
+        .get(&["shell_result"])
+        .expect("shell_result should be set");
+    let m = match result {
+        ContextValue::Map(m) => m,
+        _ => panic!("expected Map"),
+    };
+    assert_eq!(
+        m.get("stdout").map(|v| v.as_string()),
+        Some("out".to_string())
+    );
+    assert_eq!(
+        m.get("stderr").map(|v| v.as_string()),
+        Some("stderr content".to_string())
     );
     match m.get("exit_code") {
         Some(ContextValue::Num(n)) => assert_eq!(*n, 0.0),

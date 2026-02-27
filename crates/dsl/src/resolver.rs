@@ -235,6 +235,7 @@ fn compile_step_inner(step: &Step) -> Step {
         AgentReply(s) => AgentReply(s.clone()),
         AgentIntervene(s) => AgentIntervene(s.clone()),
         FnCall(s) => FnCall(s.clone()),
+        FnReturn(s) => FnReturn(s.clone()),
         McpCall(s) => McpCall(s.clone()),
         ScriptRun(s) => ScriptRun(s.clone()),
         ContextSet(s) => ContextSet(s.clone()),

@@ -398,7 +398,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section S: DSL feature complete (pipes, explicit fn.return; filters skipped)
 
-**Status:** (new)
+**Status: DONE**
 
 **Goal:** Make the DSL feature-complete for the next batch: add **shell.exec pipe** support and **explicit function return** (`fn.return`). Defer template filters.
 
@@ -527,6 +527,6 @@ Backend work that remains after the sectioned build (S through U) is complete. R
 | P | DONE | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
 | Q | DONE | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
 | R | DONE | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
-| S | (new) | DSL feature complete: shell exec pipes, fn.return (explicit); skip filters | dsl, runtime, tools-shell | fn.return in function; shell pipe into/to |
+| S | DONE | DSL feature complete: shell exec pipes, fn.return (explicit); skip filters | dsl, runtime, tools-shell | fn.return in function; shell pipe into/to |
 | T | (new) | User-defined functions: load, resolve, fn.call runs user functions | dsl, runtime, workspace | fn.call to .functions/ definition |
 | U | (new) | Agent factory readiness; first agent flows; verification | all | Factory-style plan runs from CLI |

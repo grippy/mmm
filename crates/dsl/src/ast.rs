@@ -253,6 +253,7 @@ pub enum Step {
     AgentReply(AgentReplyStep),
     AgentIntervene(AgentInterveneStep),
     FnCall(FnCallStep),
+    FnReturn(FnReturnStep),
     McpCall(McpCallStep),
     ScriptRun(ScriptRunStep),
     ContextSet(ContextSetStep),
@@ -300,6 +301,11 @@ pub struct AgentInterveneStep {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FnCallStep {
+    pub with: Option<IndexMap<String, serde_yaml::Value>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FnReturnStep {
     pub with: Option<IndexMap<String, serde_yaml::Value>>,
 }
 

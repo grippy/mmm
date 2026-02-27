@@ -471,6 +471,8 @@ async fn exec_fn(&mut self, step: &FnCallStep) -> Result<ContextValue, DslError>
 }
 ```
 
+Function return is **explicit** only: the executor treats a step with `run: fn.return` as the only way to produce a function return value. When the child executor runs a function's steps and hits `fn.return`, it yields `StepOutcome::Reply(value)` and the top-level `run()` returns `ExecutorOutcome::Replied(val)`; there is no implicit last-step output.
+
 ---
 
 ## Script Engine
@@ -536,7 +538,6 @@ pub enum DslError {
 ## Open Questions
 
 - Template engine: roll a minimal one or use `tera` / `minijinja` for a battle-tested impl?
-- Should `fn.return` be implicit (last step output) or always explicit?
 - Function versioning and pinning for shared `lib` and `.functions`
 - Hot-reload: watch YAML files for changes and re-resolve without restarting the process?
 - Should loops support `for item in {{ list }}` iteration, or only `while`-style `break_if`?

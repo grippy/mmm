@@ -149,7 +149,7 @@ steps:
 
 A function is a **named, callable unit of behavior** with a declared interface — inputs, steps, and a return value. Functions are invoked via `fn.call`, behave like tools, and can be called from any agent, plan, or other function. They are defined in `.functions/` or inline in `lib/functions.yaml`.
 
-Unlike step sequences, functions have their own isolated context — they do not inherit the caller's context variables. Inputs are explicitly passed and outputs explicitly returned.
+Unlike step sequences, functions have their own isolated context — they do not inherit the caller's context variables. Inputs are explicitly passed and outputs explicitly returned. Function return is **explicit** only: a function must use a step with `run: fn.return` (and a `value` in `with`) to return a value; there is no implicit "last step output" as the return value.
 
 ### Function definition (`.functions/build-and-test.yaml`)
 
