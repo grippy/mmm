@@ -86,7 +86,7 @@ AgentDef
 
 Plans, agents, libraries, and functions are defined in a YAML-based DSL. Definitions are parsed into an AST, resolved (imports, symbols, validation), then executed as an async step machine. The orchestrator and plan agents consume the resolved definitions to spawn and run agents.
 
-Plan steps in the DSL form a **task DAG**: execution order is determined by dependencies. A step can declare `depends_on: [step-name, ...]` explicitly, or dependencies are inferred from which step `output` names appear in its `with`/templates. Steps with no unsatisfied dependencies can run concurrently. See [dsl-implementation.md](dsl-implementation.md) for the Plan Definition and `depends_on`.
+Plan steps in the DSL form a **task DAG**: execution order is determined by dependencies. A step can declare `depends_on: [step-name, ...]` explicitly, or dependencies are inferred from which step `output` names appear in its `with`/templates. Steps with no unsatisfied dependencies can run concurrently. See [dsl-spec.md](dsl-spec.md) for the Plan Definition and `depends_on`.
 
 For syntax, AST, resolver, and executor details, see the **[Agent & Plan DSL specification](dsl-spec.md)**.
 

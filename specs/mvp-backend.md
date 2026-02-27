@@ -396,17 +396,111 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ---
 
-## Future — backend work after Sections O–R
+## Section S: DSL feature complete (pipes, explicit fn.return; filters skipped)
 
-Backend work that remains after the sectioned build (O through R) is complete. Reference [architecture.md](architecture.md) for details.
+**Status:** (new)
+
+**Goal:** Make the DSL feature-complete for the next batch: add **shell.exec pipe** support and **explicit function return** (`fn.return`). Defer template filters.
+
+**Crates:** `dsl`, `runtime`, `tools-shell` (if pipe execution touches shell runner).
+
+**Deliverables:**
+
+- **fn.return step**
+  - **AST:** Add `FnReturn(FnReturnStep)` to [crates/dsl/src/ast.rs](crates/dsl/src/ast.rs); `FnReturnStep { with }` (e.g. `value` key). Parser: handle `run: fn.return` in [crates/dsl/src/parser.rs](crates/dsl/src/parser.rs).
+  - **Executor:** In [crates/dsl/src/executor.rs](crates/dsl/src/executor.rs), add `Step::FnReturn(s) => ...`; implement `exec_fn_return`: render `with.value`, return `StepOutcome::Reply(value)` so that when the executor is running a function's steps, completion is treated as `ExecutorOutcome::Replied(val)` and returned to the caller. Resolver: allow `fn.return` only inside Function bodies (optional validation).
+  - **Spec:** Document in [dsl-spec.md](dsl-spec.md) / [dsl-implementation.md](dsl-implementation.md) that function return is **explicit** (no implicit last-step output); close the open question in dsl-implementation.
+
+- **Shell exec pipes**
+  - **Spec:** Pipes already described in [dsl-spec.md](dsl-spec.md) (Shell Pipes): `pipe.stdout` / `pipe.stderr` with `to: <agent>`, `into: <var>`, optional `level`. AST already has `ShellExecStep.pipe` (e.g. in [crates/dsl/src/ast.rs](crates/dsl/src/ast.rs) as optional pipe structure).
+  - **Executor:** In `exec_shell_exec`, if `pipe` is present:
+    - Run the command with stdout/stderr streaming (e.g. via `tokio::process::Command` and line-by-line or chunk reading).
+    - For each `into: <var>`: accumulate that stream into a string and set it on context (or merge into step output map so `output` can still be the usual `{ stdout, stderr, exit_code }` plus any pipe-captured vars).
+    - For each `to: <agent>`: optionally forward lines/chunks to the backend (send to role); if backend does not support streaming, document that `to` is best-effort or defer full agent streaming to a later section.
+  - **Scope:** Implement at least **capture** (`into`) so that subsequent steps can use `{{ test_errors }}`; **forward to agent** (`to`) can be stub or best-effort to unblock factory flows. Skip filters (e.g. template filters beyond existing) for this section.
+
+- **Skip:** Template filters beyond what exists; no new filter types in this section.
+
+**Tests:**
+
+1. `fn.return`: function with one step that does `run: fn.return` with `value: "{{ x }}"`; caller gets that value in context.
+2. `shell.exec` with `pipe.stderr.into: err`; assert context has captured stderr in the named var and step output still has exit_code/stdout/stderr.
+
+**Acceptance:** A plan or agent can call a function that ends with `fn.return` and receives the returned value; shell.exec with `pipe` populates context (and optionally forwards to agent) per spec.
+
+---
+
+## Section T: User-defined functions and fn.call
+
+**Status:** (new)
+
+**Goal:** Allow **user-defined functions** (from `.functions/*.yaml` and `lib/functions.yaml`) to be **called** via `fn.call`. The registry resolves both built-ins and compiled user definitions; for user functions, run the function's steps in a child executor with isolated context and return on `fn.return`.
+
+**Crates:** `dsl`, `runtime`, `workspace`.
+
+**Deliverables:**
+
+- **Loading and resolution**
+  - Ensure the resolver and loader (e.g. in runtime or workspace) load **function** definitions from the workspace (e.g. `functions/*.yaml`, `lib/functions.yaml`) and that they are part of the **registry** or a **symbol table** available at plan run time. Plans/agents that `import` a function already get it in the symbol table; the executor's `fn.call` currently only uses the **built-in** registry.
+  - **Unified function registry:** Extend the concept of "function registry" so that `fn.call` can resolve a name to either (a) a built-in (workspace.snapshot, dsl.resolve, workspace.write) or (b) a compiled user function (CompiledDefinition with kind Function). Reference: [dsl-implementation.md](dsl-implementation.md) "Function calls — isolated scope".
+
+- **Execution of user functions**
+  - When the registry's `call(name, args)` is invoked for a **user function**: build a child context from the function's declared `inputs` (map args to context, e.g. `inputs.working_dir` → context var); run the function's **steps** in a child executor (same executor type, with child context and no agent handles / or pass-through as needed); run until completion. When a step is **FnReturn**, executor returns `StepOutcome::Reply(value)` and the top-level `run()` yields `ExecutorOutcome::Replied(val)`; that value is the result of the function call. If the function ends without `fn.return`, treat as error or implicit return of last output (spec: explicit return only, so require at least one fn.return on success path).
+  - **Runtime:** Build a registry implementation (e.g. in [crates/runtime/src/fn_registry.rs](crates/runtime/src/fn_registry.rs)) that holds both built-ins and a map of compiled user functions (name → CompiledDefinition). When building the plan, resolve all imported functions and register them; pass this combined registry into the executor.
+
+- **Inputs/outputs**
+  - Function `inputs` from YAML are passed via `with` in `fn.call`; map them into the child context (e.g. `inputs.working_dir` → `working_dir` in context for templates). Function `outputs` are declarative; the actual return value is what `fn.return` provides (single value or structured map).
+
+**Tests:**
+
+1. User function in `.functions/` with `inputs` and steps ending in `fn.return`; plan step `fn.call` with `fn: my_func`, args in `with`; assert context after call has the returned value.
+2. Built-in and user function in the same plan; both succeed.
+
+**Acceptance:** A plan can `import` a function from `.functions/` and call it with `fn.call`; the function's steps run in isolation and the return value from `fn.return` is stored in the plan's context.
+
+---
+
+## Section U: Agent factory readiness and first agent flows
+
+**Status:** (new)
+
+**Goal:** Confirm **what's missing** before starting work on the Agent Factory and first agent flows; implement any small gaps and add a short verification or checklist so the factory plan from [architecture.md](architecture.md) can run end-to-end.
+
+**Crates:** All relevant (dsl, runtime, workspace, mmm).
+
+**Deliverables:**
+
+- **Readiness checklist (document in this section)**
+  - **Done by S–T:** (1) DSL has explicit `fn.return` and shell exec pipes (capture, and optionally `to` agent). (2) User-defined functions are callable via `fn.call` (registry includes user functions; child executor runs steps and returns on `fn.return`). (3) Factory steps already supported: `fn.call` (workspace.snapshot, dsl.resolve, workspace.write), prompt.merge, llm.complete, validate, agent.reply.
+  - **Still deferred (call out explicitly):** Human intervention flow (agent returns intervention envelope → chat/TUI → user responds → resume); full MCP integration; TUI/frontend. So "first agent flows" means: run the **factory plan** from the CLI (e.g. `mmm run factory-plan`) with a minimal description and have it generate and validate a definition and write to workspace; no TUI yet.
+
+- **Verification**
+  - Add or update a **factory-style plan** (e.g. in `.mmm/plans/` or fixtures) that: receives input (e.g. agent.receive from chat or a stub), loads context (fn.call workspace.snapshot), merges prompt, calls LLM, validates, calls dsl.resolve, optionally workspace.write, agent.reply. Optionally add a minimal "first agent" plan that uses a user-defined function (e.g. a small helper) to show functions and pipes in use.
+  - Document in this section: "After S and T, we can start implementing the Agent Factory agent definition and wiring it into the orchestrator; Section U verifies the backend is ready."
+
+- **Gaps to fix in U (if any)**
+  - Any small integration gaps discovered when running the factory-style plan (e.g. suggested_path format, workspace.write path resolution, or snapshot shape expected by the factory). Fix only what's necessary to run the factory plan from architecture.
+
+**Tests:**
+
+1. Run factory-style plan from CLI: load context, merge prompt, llm.complete, validate, dsl.resolve on a minimal YAML string, workspace.write a file; assert file exists and content is valid.
+2. Optional: plan that calls one user function and one shell.exec with pipe `into`; assert completion and context correctness.
+
+**Acceptance:** Factory-style plan runs from `mmm run`; backend is ready to add the formal Agent Factory agent and first agent flows; remaining work (intervention, MCP, TUI) is clearly listed in Future.
+
+---
+
+## Future — backend work after Sections S–U
+
+Backend work that remains after the sectioned build (S through U) is complete. Reference [architecture.md](architecture.md) for details.
 
 - **Human intervention flow** — Agent returns intervention envelope; executor surfaces to plan agent; chat agent or TUI receives prompt/choices; user responds; response injected and agent resumes. Backend: intervention outcome type, suspension/resume, (with TUI) channel to frontend.
 - **TUI / frontend integration** — Tauri app; backend long-lived loop (Section K); frontend sends commands (run, list, stop) and receives events (plan status, task log, intervention requests).
-- **MCP full integration** — If Section R delivers only mcp.call stub: full MCP client, discovery from workspace/config, schemas in workspace.snapshot and agent context.
-- **Shell exec pipes** — Section R implements shell.exec with command, working_dir, stdin, and output (stdout/stderr/exit_code) only. Real-time pipe routing (stdout/stderr to agents, `into` context, or to log agents per [dsl-implementation.md](dsl-implementation.md)) is deferred.
+- **MCP full integration** — If Section R delivered only mcp.call stub: full MCP client, discovery from workspace/config, schemas in workspace.snapshot and agent context.
+- **Shell exec pipes — full routing** — Section S adds pipe capture (`into`) and optionally forward (`to`). Any remaining real-time routing refinements (e.g. line-level to log agents, level filtering) and performance considerations.
 - **Plan-level durability refinements** — state.json snapshot format and replay semantics; optional resume of in-flight plans with finer granularity.
 - **Function versioning and hot-reload** — dsl-spec open questions: function versioning/pinning; watch YAML and re-resolve without restart.
-- **Future DSL work** — Template filters beyond those implemented in executor context; validator rules (e.g. `json_path`, `type_is`) or edge cases; [dsl-spec.md](dsl-spec.md) Open Questions: `fn.return` implicit vs explicit, loop `for`-in vs `break_if` only.
+- **Template filters** — Additional filters beyond those implemented in executor context (deferred from Section S).
 - **Testing and runbooks** — Integration test suite; runbook for "run plan from workspace," "recover after kill," "factory generates and validates agent," "multi-provider and pool plans."
 
 ---
@@ -433,3 +527,6 @@ Backend work that remains after the sectioned build (O through R) is complete. R
 | P | DONE | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
 | Q | DONE | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
 | R | DONE | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
+| S | (new) | DSL feature complete: shell exec pipes, fn.return (explicit); skip filters | dsl, runtime, tools-shell | fn.return in function; shell pipe into/to |
+| T | (new) | User-defined functions: load, resolve, fn.call runs user functions | dsl, runtime, workspace | fn.call to .functions/ definition |
+| U | (new) | Agent factory readiness; first agent flows; verification | all | Factory-style plan runs from CLI |
