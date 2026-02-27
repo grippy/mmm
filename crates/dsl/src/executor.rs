@@ -9,8 +9,8 @@ use indexmap::IndexMap;
 
 use crate::ast::{
     AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep,
-    FnCallStep, LlmCompleteStep, LoopStep, PromptMergeStep, ScriptRunStep, Step, StepNode,
-    TemplateExpr, ValidatorRule,
+    FnCallStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep, ShellExecStep,
+    ScriptRunStep, Step, StepNode, TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
 use crate::error::DslError;
@@ -48,6 +48,29 @@ pub trait FunctionRegistry: Send + Sync {
     async fn call(
         &self,
         name: &str,
+        args: IndexMap<String, ContextValue>,
+    ) -> Result<ContextValue, DslError>;
+}
+
+/// Runner for plan-level shell.exec. Implemented by the runtime using tools-shell.
+#[async_trait]
+pub trait ShellRunner: Send + Sync {
+    /// Runs a command with optional working_dir and stdin. Returns stdout, stderr, exit_code.
+    async fn run(
+        &self,
+        command: &str,
+        working_dir: Option<&str>,
+        stdin: Option<&str>,
+    ) -> Result<(String, String, i32), DslError>;
+}
+
+/// Registry for MCP tool calls (mcp.call step). Stub or full MCP client; Section R uses stub.
+#[async_trait]
+pub trait McpCallRegistry: Send + Sync {
+    /// Invoke an MCP tool by name with template-rendered args. Returns the result to store in context.
+    async fn call(
+        &self,
+        tool: &str,
         args: IndexMap<String, ContextValue>,
     ) -> Result<ContextValue, DslError>;
 }
@@ -107,10 +130,27 @@ pub enum StepOutcome {
     Reply(ContextValue),
 }
 
+/// Optional details to log for a step (e.g. shell.exec command and result summary). Passed to the observer on Completed/Failed.
+#[derive(Debug, Clone, Default)]
+pub struct StepLogDetails {
+    pub payload: Option<String>,
+    pub result: Option<String>,
+    pub reason: Option<String>,
+}
+
 /// Observer for step lifecycle events (Section H: task log). Called by the executor
 /// at Delegated, Running, Completed, Failed. Role is the agent role involved (e.g. "to" for agent.send).
+/// Optional payload/result/reason are set for steps that produce traceable output (e.g. shell.exec).
 pub trait StepObserver: Send + Sync {
-    fn step_event(&self, step_id: &str, event: &str, role: Option<&str>);
+    fn step_event(
+        &self,
+        step_id: &str,
+        event: &str,
+        role: Option<&str>,
+        payload: Option<&str>,
+        result: Option<&str>,
+        reason: Option<&str>,
+    );
 }
 
 /// Builds dependency map from steps: step_id -> list of step ids it depends on.
@@ -174,6 +214,8 @@ pub struct StepExecutor {
     fn_registry: Option<Arc<dyn FunctionRegistry>>,
     llm_runner: Option<Arc<dyn LlmRunner>>,
     script_engine: Option<ScriptEngine>,
+    shell_runner: Option<Arc<dyn ShellRunner>>,
+    mcp_registry: Option<Arc<dyn McpCallRegistry>>,
 }
 
 impl StepExecutor {
@@ -181,12 +223,16 @@ impl StepExecutor {
     /// If `fn_registry` is provided, fn.call steps will invoke it; otherwise they error.
     /// If `llm_runner` is provided, llm.complete steps will invoke it; otherwise they error.
     /// If `script_engine` is provided, script.run and validator script rules will use it.
+    /// If `shell_runner` is provided, shell.exec steps will invoke it; otherwise they error.
+    /// If `mcp_registry` is provided, mcp.call steps will invoke it; otherwise they error.
     pub fn new(
         ctx: StepContext,
         backend: Arc<dyn ExecutorBackend>,
         fn_registry: Option<Arc<dyn FunctionRegistry>>,
         llm_runner: Option<Arc<dyn LlmRunner>>,
         script_engine: Option<ScriptEngine>,
+        shell_runner: Option<Arc<dyn ShellRunner>>,
+        mcp_registry: Option<Arc<dyn McpCallRegistry>>,
     ) -> Self {
         StepExecutor {
             ctx,
@@ -194,6 +240,8 @@ impl StepExecutor {
             fn_registry,
             llm_runner,
             script_engine,
+            shell_runner,
+            mcp_registry,
         }
     }
 
@@ -273,23 +321,54 @@ impl StepExecutor {
                 let role = role_for_step(step, &self.ctx);
 
                 if let Some(obs) = observer {
-                    obs.step_event(step_id.as_str(), "Delegated", role.as_deref());
-                    obs.step_event(step_id.as_str(), "Running", role.as_deref());
+                    obs.step_event(
+                        step_id.as_str(),
+                        "Delegated",
+                        role.as_deref(),
+                        None,
+                        None,
+                        None,
+                    );
+                    obs.step_event(
+                        step_id.as_str(),
+                        "Running",
+                        role.as_deref(),
+                        None,
+                        None,
+                        None,
+                    );
                 }
 
                 match self.run_step(step).await {
-                    Ok(outcome) => {
+                    Ok((outcome, log_details)) => {
+                        let payload = log_details.as_ref().and_then(|d| d.payload.as_deref());
+                        let result = log_details.as_ref().and_then(|d| d.result.as_deref());
+                        let reason = log_details.as_ref().and_then(|d| d.reason.as_deref());
                         match outcome {
                             StepOutcome::Continue => {
                                 states.insert(step_id.clone(), StepState::Completed);
                                 if let Some(obs) = observer {
-                                    obs.step_event(step_id.as_str(), "Completed", role.as_deref());
+                                    obs.step_event(
+                                        step_id.as_str(),
+                                        "Completed",
+                                        role.as_deref(),
+                                        payload,
+                                        result,
+                                        reason,
+                                    );
                                 }
                             }
                             StepOutcome::Reply(v) => {
                                 states.insert(step_id.clone(), StepState::Completed);
                                 if let Some(obs) = observer {
-                                    obs.step_event(step_id.as_str(), "Completed", role.as_deref());
+                                    obs.step_event(
+                                        step_id.as_str(),
+                                        "Completed",
+                                        role.as_deref(),
+                                        payload,
+                                        result,
+                                        reason,
+                                    );
                                 }
                                 return Ok(ExecutorOutcome::Replied(v));
                             }
@@ -305,7 +384,15 @@ impl StepExecutor {
                     }
                     Err(e) => {
                         if let Some(obs) = observer {
-                            obs.step_event(step_id.as_str(), "Failed", role.as_deref());
+                            let reason = e.to_string();
+                            obs.step_event(
+                                step_id.as_str(),
+                                "Failed",
+                                role.as_deref(),
+                                None,
+                                None,
+                                Some(reason.as_str()),
+                            );
                         }
                         return Err(e);
                     }
@@ -315,31 +402,42 @@ impl StepExecutor {
     }
 
     /// Runs a single step and updates context with output if present.
-    pub async fn run_step(&mut self, node: &StepNode) -> Result<StepOutcome, DslError> {
+    pub async fn run_step(
+        &mut self,
+        node: &StepNode,
+    ) -> Result<(StepOutcome, Option<StepLogDetails>), DslError> {
         if let Some(ref cond) = node.condition {
             if !self.ctx.eval_condition(cond)? {
-                return Ok(StepOutcome::Continue);
+                return Ok((StepOutcome::Continue, None));
             }
         }
 
-        let (value, is_reply) = match &node.inner {
-            Step::AgentSend(s) => (self.exec_agent_send(s).await?, false),
-            Step::AgentReceive(s) => (self.exec_agent_receive(s).await?, false),
-            Step::AgentReply(s) => (self.exec_agent_reply(s)?, true),
-            Step::FnCall(s) => (self.exec_fn_call(s).await?, false),
-            Step::PromptMerge(s) => (self.exec_prompt_merge(s).await?, false),
-            Step::LlmComplete(s) => (self.exec_llm_complete(s).await?, false),
-            Step::ScriptRun(s) => (self.exec_script(s).await?, false),
-            Step::ContextSet(s) => (self.exec_context_set(s)?, false),
-            Step::AgentIntervene(s) => return self.exec_agent_intervene(s),
+        let (value, is_reply, log_details) = match &node.inner {
+            Step::AgentSend(s) => (self.exec_agent_send(s).await?, false, None),
+            Step::AgentReceive(s) => (self.exec_agent_receive(s).await?, false, None),
+            Step::AgentReply(s) => (self.exec_agent_reply(s)?, true, None),
+            Step::FnCall(s) => (self.exec_fn_call(s).await?, false, None),
+            Step::PromptMerge(s) => (self.exec_prompt_merge(s).await?, false, None),
+            Step::LlmComplete(s) => (self.exec_llm_complete(s).await?, false, None),
+            Step::ScriptRun(s) => (self.exec_script(s).await?, false, None),
+            Step::ContextSet(s) => (self.exec_context_set(s)?, false, None),
+            Step::ShellExec(s) => {
+                let (v, details) = self.exec_shell_exec(s).await?;
+                (v, false, details)
+            }
+            Step::McpCall(s) => (self.exec_mcp_call(s).await?, false, None),
+            Step::AgentIntervene(s) => {
+                let outcome = self.exec_agent_intervene(s)?;
+                return Ok((outcome, None));
+            }
             Step::Loop(l) => {
                 let loop_outcome = self.run_loop(l).await?;
                 match loop_outcome {
-                    LoopOutcome::Value(v) => (v, false),
-                    LoopOutcome::Propagate(o) => return Ok(o),
+                    LoopOutcome::Value(v) => (v, false, None),
+                    LoopOutcome::Propagate(o) => return Ok((o, None)),
                 }
             }
-            Step::LoopBreak => return Ok(StepOutcome::Break),
+            Step::LoopBreak => return Ok((StepOutcome::Break, None)),
             _ => {
                 return Err(DslError::UnimplementedStep(format!("{:?}", node.inner)));
             }
@@ -349,11 +447,14 @@ impl StepExecutor {
             self.ctx.set(out, value.clone());
         }
 
-        Ok(if is_reply {
-            StepOutcome::Reply(value)
-        } else {
-            StepOutcome::Continue
-        })
+        Ok((
+            if is_reply {
+                StepOutcome::Reply(value)
+            } else {
+                StepOutcome::Continue
+            },
+            log_details,
+        ))
     }
 
     async fn exec_agent_send(&self, step: &AgentSendStep) -> Result<ContextValue, DslError> {
@@ -526,6 +627,61 @@ impl StepExecutor {
         }))
     }
 
+    async fn exec_shell_exec(
+        &self,
+        step: &ShellExecStep,
+    ) -> Result<(ContextValue, Option<StepLogDetails>), DslError> {
+        let runner = self
+            .shell_runner
+            .as_ref()
+            .ok_or_else(|| DslError::Executor("shell.exec requires a shell runner".to_string()))?;
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let command = render_with_key(&self.ctx, with, "command")?
+            .ok_or_else(|| DslError::Executor("shell.exec step must specify 'command' in with".to_string()))?;
+        let working_dir = render_with_key(&self.ctx, with, "working_dir").ok().flatten();
+        let stdin = render_with_key(&self.ctx, with, "stdin").ok().flatten();
+        let (stdout, stderr, exit_code) = runner
+            .run(
+                &command,
+                working_dir.as_deref(),
+                stdin.as_deref(),
+            )
+            .await?;
+        let result_summary = format!(
+            "exit_code={} stdout_len={} stderr_len={}",
+            exit_code,
+            stdout.len(),
+            stderr.len()
+        );
+        let log_details = StepLogDetails {
+            payload: Some(command.clone()),
+            result: Some(result_summary),
+            reason: None,
+        };
+        let mut m = IndexMap::new();
+        m.insert("stdout".to_string(), ContextValue::String(stdout));
+        m.insert("stderr".to_string(), ContextValue::String(stderr));
+        m.insert(
+            "exit_code".to_string(),
+            ContextValue::Num(exit_code as f64),
+        );
+        Ok((ContextValue::Map(m), Some(log_details)))
+    }
+
+    async fn exec_mcp_call(&self, step: &McpCallStep) -> Result<ContextValue, DslError> {
+        let registry = self
+            .mcp_registry
+            .as_ref()
+            .ok_or_else(|| DslError::Executor("mcp.call requires an MCP registry".to_string()))?;
+        let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
+        let with = step.with.as_ref().unwrap_or(&empty);
+        let tool = render_with_key(&self.ctx, with, "tool")?
+            .ok_or_else(|| DslError::Executor("mcp.call step must specify 'tool' in with".to_string()))?;
+        let args = render_with_to_args_excluding(&self.ctx, with, "tool")?;
+        registry.call(&tool, args).await
+    }
+
     async fn run_loop(&mut self, loop_step: &LoopStep) -> Result<LoopOutcome, DslError> {
         let inner_steps = loop_step.steps.as_deref().unwrap_or(&[]);
         let max_iter = loop_step.max.unwrap_or(100);
@@ -545,7 +701,7 @@ impl StepExecutor {
                     }
                 }
 
-                let outcome = Box::pin(self.run_step(step)).await?;
+                let (outcome, _log_details) = Box::pin(self.run_step(step)).await?;
                 match outcome {
                     StepOutcome::Continue => {
                         if let Some(ref out) = step.output {
@@ -788,9 +944,18 @@ fn render_with_to_args(
     ctx: &StepContext,
     with: &IndexMap<String, serde_yaml::Value>,
 ) -> Result<IndexMap<String, ContextValue>, DslError> {
+    render_with_to_args_excluding(ctx, with, "fn")
+}
+
+/// Renders all keys in "with" except the given key into an args map (template-rendered strings as ContextValue).
+fn render_with_to_args_excluding(
+    ctx: &StepContext,
+    with: &IndexMap<String, serde_yaml::Value>,
+    exclude_key: &str,
+) -> Result<IndexMap<String, ContextValue>, DslError> {
     let mut args = IndexMap::new();
     for (key, v) in with {
-        if key == "fn" {
+        if key == exclude_key {
             continue;
         }
         let s = v.as_str().map(String::from).unwrap_or_default();

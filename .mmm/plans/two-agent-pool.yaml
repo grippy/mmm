@@ -1,0 +1,30 @@
+# Section Q: coder is a pool; send a message to each coder (round-robin dispatches to each).
+name: two-agent-pool
+goal: "Send to each coder in the pool and combine replies"
+agents:
+  - name: pm
+  - name: coder
+    pool:
+      min: 2
+      max: 4
+steps:
+  - name: receive-input
+    run: agent.receive
+    from: chat
+    output: user_input
+  - name: send-to-coder-1
+    run: agent.send
+    with:
+      to: coder
+      payload: "{{ user_input.payload }}"
+    output: coder_1_result
+  - name: send-to-coder-2
+    run: agent.send
+    with:
+      to: coder
+      payload: "{{ user_input.payload }}"
+    output: coder_2_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "coder 1: {{ coder_1_result.payload }}\ncoder 2: {{ coder_2_result.payload }}"

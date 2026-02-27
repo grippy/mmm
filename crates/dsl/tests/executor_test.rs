@@ -7,8 +7,9 @@ use indexmap::IndexMap;
 use mmm_dsl::{
     AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue,
     ExecutorBackend, ExecutorOutcome, FnCallStep, FunctionRegistry, LlmCompleteOptions,
-    LlmCompleteStep, LlmRunner, LoopStep, PromptMergeStep, ScriptEngine, ScriptRunStep, Step,
-    StepContext, StepExecutor, StepNode,
+    LlmCompleteStep, LlmRunner, LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep,
+    ScriptEngine, ShellExecStep, ShellRunner, ScriptRunStep, Step, StepContext, StepExecutor,
+    StepNode, StepObserver,
 };
 use std::sync::Arc;
 
@@ -65,7 +66,7 @@ fn step_node(name: &str, output: Option<&str>, inner: Step) -> StepNode {
 async fn executor_runs_three_step_sequence() {
     let backend = Arc::new(MockBackend::new("hello", "ack"));
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -151,7 +152,7 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
         reply_payload: std::sync::Mutex::new(None),
     });
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -246,7 +247,7 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         result: ContextValue::Map(result_map),
     });
 
-    let mut executor = StepExecutor::new(ctx, backend.clone(), Some(fn_registry), None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), Some(fn_registry), None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -348,7 +349,7 @@ async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
         response_payload: "mock completion".to_string(),
         last_options: std::sync::Mutex::new(None),
     });
-    let mut executor = StepExecutor::new(ctx, backend, None, Some(llm_runner), None);
+    let mut executor = StepExecutor::new(ctx, backend, None, Some(llm_runner), None, None, None);
 
     let steps = vec![
         step_node(
@@ -418,7 +419,7 @@ async fn executor_llm_complete_forwards_provider_and_model_options() {
         last_options: std::sync::Mutex::new(None),
     });
     let runner: Arc<dyn LlmRunner> = mock.clone();
-    let mut executor = StepExecutor::new(ctx, backend, None, Some(runner), None);
+    let mut executor = StepExecutor::new(ctx, backend, None, Some(runner), None, None, None);
 
     let steps = vec![
         step_node(
@@ -473,7 +474,7 @@ async fn executor_script_run_puts_result_in_context() {
     ctx.set("x", ContextValue::Num(10.0));
     ctx.set("y", ContextValue::Num(2.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
 
     let steps = vec![
         step_node(
@@ -532,6 +533,8 @@ async fn validator_script_rejects_payload_containing_unwrap() {
         None,
         Some(llm_runner),
         script_engine,
+        None,
+        None,
     );
 
     let steps = vec![
@@ -580,7 +583,7 @@ async fn validator_script_rejects_payload_containing_unwrap() {
 async fn executor_context_set_then_next_step_sees_value() {
     let backend = Arc::new(MockBackend::new("ignored", "ignored"));
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -624,7 +627,7 @@ async fn executor_loop_with_break_completes() {
     let mut ctx = StepContext::new();
     ctx.set("counter", ContextValue::Num(0.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
 
     let inner_steps = vec![
         step_node(
@@ -683,5 +686,274 @@ async fn executor_loop_with_break_completes() {
     match &outcome {
         ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "done"),
         _ => panic!("expected Replied, got {:?}", outcome),
+    }
+}
+
+struct MockShellRunner {
+    stdout: String,
+    stderr: String,
+    exit_code: i32,
+}
+
+#[async_trait]
+impl ShellRunner for MockShellRunner {
+    async fn run(
+        &self,
+        _command: &str,
+        _working_dir: Option<&str>,
+        _stdin: Option<&str>,
+    ) -> Result<(String, String, i32), mmm_dsl::DslError> {
+        Ok((
+            self.stdout.clone(),
+            self.stderr.clone(),
+            self.exit_code,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn executor_shell_exec_binds_stdout_stderr_exit_code() {
+    let backend = Arc::new(MockBackend::new("", ""));
+    let ctx = StepContext::new();
+    let shell_runner = Arc::new(MockShellRunner {
+        stdout: "hello from shell".to_string(),
+        stderr: "warn".to_string(),
+        exit_code: 0,
+    });
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        Some(shell_runner),
+        None,
+    );
+    let steps = vec![
+        step_node(
+            "run-shell",
+            Some("shell_result"),
+            Step::ShellExec(ShellExecStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "command".to_string(),
+                        serde_yaml::Value::String("echo hello".to_string()),
+                    );
+                    Some(m)
+                },
+                pipe: None,
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ shell_result.stdout }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "hello from shell"),
+        _ => panic!("expected Replied with stdout, got {:?}", outcome),
+    }
+    let bound = executor.ctx.get(&["shell_result"]).expect("shell_result should be set");
+    let m = match bound {
+        ContextValue::Map(m) => m,
+        _ => panic!("expected Map"),
+    };
+    assert_eq!(
+        m.get("stdout").map(|v| v.as_string()),
+        Some("hello from shell".to_string())
+    );
+    assert_eq!(
+        m.get("stderr").map(|v| v.as_string()),
+        Some("warn".to_string())
+    );
+    match m.get("exit_code") {
+        Some(ContextValue::Num(n)) => assert_eq!(*n, 0.0),
+        _ => panic!("expected exit_code 0"),
+    }
+}
+
+/// Records the last Completed step_event call that had payload/result (e.g. shell.exec).
+struct RecordingObserver {
+    last_completed_id: std::sync::Mutex<Option<String>>,
+    last_payload: std::sync::Mutex<Option<String>>,
+    last_result: std::sync::Mutex<Option<String>>,
+}
+
+impl RecordingObserver {
+    fn new() -> Self {
+        Self {
+            last_completed_id: std::sync::Mutex::new(None),
+            last_payload: std::sync::Mutex::new(None),
+            last_result: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl StepObserver for RecordingObserver {
+    fn step_event(
+        &self,
+        step_id: &str,
+        event: &str,
+        _role: Option<&str>,
+        payload: Option<&str>,
+        result: Option<&str>,
+        _reason: Option<&str>,
+    ) {
+        if event == "Completed" && (payload.is_some() || result.is_some()) {
+            *self.last_completed_id.lock().unwrap() = Some(step_id.to_string());
+            *self.last_payload.lock().unwrap() = payload.map(String::from);
+            *self.last_result.lock().unwrap() = result.map(String::from);
+        }
+    }
+}
+
+#[tokio::test]
+async fn executor_shell_exec_logs_command_and_result_to_observer() {
+    let backend = Arc::new(MockBackend::new("", ""));
+    let ctx = StepContext::new();
+    let shell_runner = Arc::new(MockShellRunner {
+        stdout: "hello".to_string(),
+        stderr: "".to_string(),
+        exit_code: 0,
+    });
+    let observer = Arc::new(RecordingObserver::new());
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        Some(shell_runner),
+        None,
+    );
+    let steps = vec![
+        step_node(
+            "run-shell",
+            Some("shell_result"),
+            Step::ShellExec(ShellExecStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "command".to_string(),
+                        serde_yaml::Value::String("echo hello".to_string()),
+                    );
+                    Some(m)
+                },
+                pipe: None,
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("ok".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+    let _ = executor
+        .run(&steps, None, Some(observer.as_ref()))
+        .await
+        .expect("run should succeed");
+    assert_eq!(
+        *observer.last_completed_id.lock().unwrap(),
+        Some("run-shell".to_string())
+    );
+    assert_eq!(
+        *observer.last_payload.lock().unwrap(),
+        Some("echo hello".to_string())
+    );
+    let result = observer.last_result.lock().unwrap().clone().expect("result should be set");
+    assert!(result.contains("exit_code=0"), "result should contain exit_code=0: {}", result);
+    assert!(result.contains("stdout_len=5"), "result should contain stdout_len=5: {}", result);
+}
+
+struct MockMcpRegistry {
+    result: ContextValue,
+}
+
+#[async_trait]
+impl McpCallRegistry for MockMcpRegistry {
+    async fn call(
+        &self,
+        _tool: &str,
+        _args: IndexMap<String, ContextValue>,
+    ) -> Result<ContextValue, mmm_dsl::DslError> {
+        Ok(self.result.clone())
+    }
+}
+
+#[tokio::test]
+async fn executor_mcp_call_binds_result() {
+    let backend = Arc::new(MockBackend::new("", ""));
+    let ctx = StepContext::new();
+    let mcp_registry = Arc::new(MockMcpRegistry {
+        result: ContextValue::String("stub content".to_string()),
+    });
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        None,
+        Some(mcp_registry),
+    );
+    let steps = vec![
+        step_node(
+            "mcp-read",
+            Some("mcp_result"),
+            Step::McpCall(McpCallStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "tool".to_string(),
+                        serde_yaml::Value::String("read_file".to_string()),
+                    );
+                    m.insert(
+                        "path".to_string(),
+                        serde_yaml::Value::String("/tmp/x".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ mcp_result }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+    let outcome = executor.run(&steps, None, None).await.expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "stub content"),
+        _ => panic!("expected Replied with mcp result, got {:?}", outcome),
     }
 }

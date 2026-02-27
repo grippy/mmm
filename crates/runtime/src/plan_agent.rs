@@ -8,12 +8,15 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use mmm_dsl::{
     CompiledBody, CompiledDefinition, ContextValue, DefinitionKind, ExecutorBackend, ExecutorOutcome,
-    ScriptEngine, StepContext, StepExecutor, StepObserver, StepState,
+    McpCallRegistry, ScriptEngine, ShellRunner, StepContext, StepExecutor, StepObserver,
+    StepState,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Duration;
 use tracing::info;
 
+use crate::mcp_registry::StubMcpRegistry;
+use crate::shell_runner::PlanShellRunner;
 use crate::task_log::{replay_from_log_dir, TaskLog};
 use crate::types::{
     AgentId, Handle, InstanceId, Message, MessageKind, PlanCmd, PlanId, PlanResult, PlanStatus,
@@ -225,7 +228,27 @@ async fn run_compiled_plan(
     }
     let fn_registry = crate::fn_registry::build_fn_registry(content_root);
     let script_engine = Some(ScriptEngine::new());
-    let mut executor = StepExecutor::new(ctx, backend, fn_registry, llm_runner, script_engine);
+    let shell_timeout = content_root
+        .and_then(|r| mmm_workspace::load_config(r))
+        .and_then(|c| c.defaults)
+        .and_then(|d| d.timeouts)
+        .and_then(|t| t.shell);
+    let shell_runner: std::sync::Arc<dyn ShellRunner> =
+        std::sync::Arc::new(PlanShellRunner::new(
+            shell_timeout.as_deref(),
+            content_root.map(std::path::PathBuf::from),
+        ));
+    let mcp_registry: std::sync::Arc<dyn McpCallRegistry> =
+        std::sync::Arc::new(StubMcpRegistry);
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend,
+        fn_registry,
+        llm_runner,
+        script_engine,
+        Some(shell_runner),
+        Some(mcp_registry),
+    );
 
     let (initial_states, observer): (
         Option<HashMap<String, StepState>>,
@@ -320,12 +343,30 @@ struct TaskLogObserver {
 }
 
 impl StepObserver for TaskLogObserver {
-    fn step_event(&self, step_id: &str, event: &str, role: Option<&str>) {
+    fn step_event(
+        &self,
+        step_id: &str,
+        event: &str,
+        role: Option<&str>,
+        payload: Option<&str>,
+        result: Option<&str>,
+        reason: Option<&str>,
+    ) {
         let agent_id = role
             .and_then(|r| self.handles.get(r))
             .map(|e| e.primary_agent_id().to_string())
             .unwrap_or_else(|| format!("plan-{}", self.plan_id));
-        if let Err(e) = self.task_log.log_event(step_id, &agent_id, event, None, None, None) {
+        let payload_owned = payload.map(String::from);
+        let result_owned = result.map(String::from);
+        let reason_owned = reason.map(String::from);
+        if let Err(e) = self.task_log.log_event(
+            step_id,
+            &agent_id,
+            event,
+            payload_owned,
+            result_owned,
+            reason_owned,
+        ) {
             tracing::warn!("task log write failed: {}", e);
         }
     }

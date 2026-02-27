@@ -1,0 +1,20 @@
+touc# Section R: shell.exec and mcp.call steps (no agents required for these steps).
+name: section-r-demo
+goal: "Run shell.exec and mcp.call then reply with combined output"
+agents: []
+steps:
+  - name: run-shell
+    run: shell.exec
+    with:
+      command: "echo \"hello from shell\""
+    output: shell_result
+  - name: call-mcp
+    run: mcp.call
+    with:
+      tool: read_file
+      path: /tmp/example
+    output: mcp_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "shell stdout: {{ shell_result.stdout }}\nmcp stub: {{ mcp_result.stub }}"

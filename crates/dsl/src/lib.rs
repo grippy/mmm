@@ -15,8 +15,8 @@ pub use context::{ContextValue, StepContext};
 pub use error::DslError;
 pub use executor::{
     build_dag, ExecutorBackend, ExecutorOutcome, FunctionRegistry, InterventionChoice,
-    InterventionRequest, LlmCompleteOptions, LlmRunner, StepExecutor, StepObserver, StepOutcome,
-    StepState,
+    InterventionRequest, LlmCompleteOptions, LlmRunner, McpCallRegistry, ShellRunner,
+    StepExecutor, StepLogDetails, StepObserver, StepOutcome, StepState,
 };
 pub use script::ScriptEngine;
 pub use loader::{FileLoader, Loader};

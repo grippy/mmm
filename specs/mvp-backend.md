@@ -378,7 +378,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section R: Remaining DSL features (shell.exec, mcp.call)
 
-**Status: TODO**
+**Status: DONE**
 
 **Goal:** Implement the remaining executor step types so no step hits `UnimplementedStep`: **shell.exec** at plan/agent level, and **mcp.call** (stub or full MCP client). Optionally complete any small DSL gaps (e.g. filters, validator edge cases) noted in dsl-spec/dsl-implementation.
 
@@ -403,8 +403,10 @@ Backend work that remains after the sectioned build (O through R) is complete. R
 - **Human intervention flow** — Agent returns intervention envelope; executor surfaces to plan agent; chat agent or TUI receives prompt/choices; user responds; response injected and agent resumes. Backend: intervention outcome type, suspension/resume, (with TUI) channel to frontend.
 - **TUI / frontend integration** — Tauri app; backend long-lived loop (Section K); frontend sends commands (run, list, stop) and receives events (plan status, task log, intervention requests).
 - **MCP full integration** — If Section R delivers only mcp.call stub: full MCP client, discovery from workspace/config, schemas in workspace.snapshot and agent context.
+- **Shell exec pipes** — Section R implements shell.exec with command, working_dir, stdin, and output (stdout/stderr/exit_code) only. Real-time pipe routing (stdout/stderr to agents, `into` context, or to log agents per [dsl-implementation.md](dsl-implementation.md)) is deferred.
 - **Plan-level durability refinements** — state.json snapshot format and replay semantics; optional resume of in-flight plans with finer granularity.
 - **Function versioning and hot-reload** — dsl-spec open questions: function versioning/pinning; watch YAML and re-resolve without restart.
+- **Future DSL work** — Template filters beyond those implemented in executor context; validator rules (e.g. `json_path`, `type_is`) or edge cases; [dsl-spec.md](dsl-spec.md) Open Questions: `fn.return` implicit vs explicit, loop `for`-in vs `break_if` only.
 - **Testing and runbooks** — Integration test suite; runbook for "run plan from workspace," "recover after kill," "factory generates and validates agent," "multi-provider and pool plans."
 
 ---
@@ -430,4 +432,4 @@ Backend work that remains after the sectioned build (O through R) is complete. R
 | O | DONE | Orchestrator state store + recovery + heartbeats | runtime, workspace | Restart recovers plans; heartbeats |
 | P | DONE | Multi-LLM providers + workspace/config + per-call params | workspace, tools-llm, agent, dsl, runtime, mmm | Multi-provider and model selection |
 | Q | DONE | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
-| R | TODO | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
+| R | DONE | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |

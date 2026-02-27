@@ -3,9 +3,11 @@
 
 pub mod dag;
 pub mod fn_registry;
+pub mod mcp_registry;
 pub mod orchestrator;
 pub mod plan_agent;
 pub mod plan_manager;
+pub mod shell_runner;
 pub mod state_store;
 pub mod task_log;
 pub mod types;

@@ -35,6 +35,22 @@ steps:
       payload: "{{ pm_result.payload }}"
 "#;
 
+const SHELL_DEMO_PLAN_YAML: &str = r#"
+name: shell-demo
+goal: "Run shell.exec then reply (traceable in task log)"
+agents: []
+steps:
+  - name: run-shell
+    run: shell.exec
+    with:
+      command: "echo hello from shell"
+    output: shell_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ shell_result.stdout }}"
+"#;
+
 #[tokio::test]
 async fn run_plan_by_name_in_workspace_completes_and_writes_task_log() {
     let temp = tempfile::tempdir().expect("temp dir");
@@ -118,6 +134,48 @@ async fn run_plan_via_library_completes_and_writes_task_log() {
     let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
     let tasks_log = log_dir.join("tasks.log");
     assert!(tasks_log.is_file(), "tasks.log should exist at {:?}", tasks_log);
+}
+
+#[tokio::test]
+async fn run_plan_with_shell_exec_writes_traceable_task_log() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().to_path_buf();
+    init_workspace(&root, false).expect("init workspace");
+    let plans_dir = root.join(".mmm").join("plans");
+    std::fs::write(plans_dir.join("shell-demo.yaml"), SHELL_DEMO_PLAN_YAML).expect("write plan");
+
+    let config = Config::from_cwd(root.clone());
+    let result = run_plan(&config, Some("shell-demo"))
+        .await
+        .expect("run_plan should succeed");
+
+    assert_eq!(result.status, PlanStatus::Completed);
+
+    let content_root = root.join(".mmm");
+    let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
+    let tasks_log = log_dir.join("tasks.log");
+    assert!(tasks_log.is_file(), "tasks.log should exist at {:?}", tasks_log);
+
+    let contents = std::fs::read_to_string(&tasks_log).expect("read tasks.log");
+    let run_shell_completed = contents
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|entry| {
+            entry.get("task_id").and_then(|v| v.as_str()) == Some("run-shell")
+                && entry.get("event").and_then(|v| v.as_str()) == Some("Completed")
+        });
+    let entry = run_shell_completed.expect("tasks.log should contain Completed entry for run-shell");
+    assert_eq!(
+        entry.get("payload").and_then(|v| v.as_str()),
+        Some("echo hello from shell"),
+        "Completed entry should have payload = command"
+    );
+    let result_str = entry.get("result").and_then(|v| v.as_str()).expect("result should be set");
+    assert!(
+        result_str.contains("exit_code=0"),
+        "result should contain exit_code=0: {}",
+        result_str
+    );
 }
 
 #[tokio::test]
