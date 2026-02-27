@@ -198,6 +198,112 @@ async fn run_plan_with_shell_exec_writes_traceable_task_log() {
     );
 }
 
+const CONSOLE_LOG_FUNCTION_YAML: &str = r#"
+name: console_log
+description: "Emit a log line to console and return the message"
+inputs:
+  message: {}
+steps:
+  - name: log-to-console
+    run: shell.exec
+    with:
+      command: "echo FUNCTION_LOG: {{ message }}"
+    output: _out
+  - name: return-message
+    run: fn.return
+    with:
+      value: "{{ message }}"
+"#;
+
+const CONSOLE_LOG_PLAN_YAML: &str = r#"
+name: console-log
+goal: "Call console_log function (logs to console) and reply with its return value"
+agents: []
+imports:
+  - from: .functions/console_log.yaml
+    as: console_log
+steps:
+  - name: call-fn
+    run: fn.call
+    with:
+      fn: console_log
+      message: "Hello from plan"
+    output: logged_message
+  - name: run-shell
+    run: shell.exec
+    with:
+      command: "echo Plan received: {{ logged_message }}"
+    output: shell_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ logged_message }}"
+"#;
+
+#[tokio::test]
+async fn run_plan_with_user_function_completes_and_task_log_has_fn_call_and_shell() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().to_path_buf();
+    init_workspace(&root, false).expect("init workspace");
+    let content_root = root.join(".mmm");
+    let functions_dir = content_root.join(".functions");
+    let plans_dir = content_root.join("plans");
+    std::fs::create_dir_all(&functions_dir).expect("create .functions dir");
+    std::fs::write(
+        functions_dir.join("console_log.yaml"),
+        CONSOLE_LOG_FUNCTION_YAML,
+    )
+    .expect("write function");
+    std::fs::write(plans_dir.join("console-log.yaml"), CONSOLE_LOG_PLAN_YAML).expect("write plan");
+
+    let config = Config::from_cwd(root.clone());
+    let result = run_plan(&config, Some("console-log"))
+        .await
+        .expect("run_plan should succeed");
+
+    assert_eq!(result.status, PlanStatus::Completed);
+
+    let log_dir = plan_log_dir(&content_root, &result.plan_id, &result.instance_id);
+    let tasks_log = log_dir.join("tasks.log");
+    assert!(
+        tasks_log.is_file(),
+        "tasks.log should exist at {:?}",
+        tasks_log
+    );
+
+    let contents = std::fs::read_to_string(&tasks_log).expect("read tasks.log");
+    let entries: Vec<serde_json::Value> = contents
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+
+    let call_fn_completed = entries.iter().find(|e| {
+        e.get("task_id").and_then(|v| v.as_str()) == Some("call-fn")
+            && e.get("event").and_then(|v| v.as_str()) == Some("Completed")
+    });
+    assert!(
+        call_fn_completed.is_some(),
+        "tasks.log should contain Completed entry for call-fn: {}",
+        contents
+    );
+
+    let run_shell_completed = entries.iter().find(|e| {
+        e.get("task_id").and_then(|v| v.as_str()) == Some("run-shell")
+            && e.get("event").and_then(|v| v.as_str()) == Some("Completed")
+    });
+    let shell_entry =
+        run_shell_completed.expect("tasks.log should contain Completed entry for run-shell");
+    let payload = shell_entry
+        .get("payload")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        payload.contains("Plan received:"),
+        "run-shell Completed payload should contain 'Plan received:': {}",
+        payload
+    );
+}
+
 #[tokio::test]
 async fn orchestrator_loop_list_returns_plan_names() {
     let temp = tempfile::tempdir().expect("temp dir");

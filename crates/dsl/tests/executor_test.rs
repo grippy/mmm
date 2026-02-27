@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use mmm_dsl::{
-    AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep, ContextValue, ExecutorBackend,
+    AgentReceiveStep, AgentReplyStep, AgentSendStep, CompiledBody, CompiledDefinition,
+    CompiledFunctionBody, ContextSetStep, ContextValue, DefinitionKind, ExecutorBackend,
     ExecutorOutcome, FnCallStep, FnReturnStep, FunctionRegistry, LlmCompleteOptions,
     LlmCompleteStep, LlmRunner, LoopStep, McpCallRegistry, McpCallStep, PromptMergeStep,
     ScriptEngine, ScriptRunStep, ShellExecStep, ShellRunner, Step, StepContext, StepExecutor,
@@ -67,7 +68,7 @@ fn step_node(name: &str, output: Option<&str>, inner: Step) -> StepNode {
 async fn executor_runs_three_step_sequence() {
     let backend = Arc::new(MockBackend::new("hello", "ack"));
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -160,7 +161,7 @@ async fn executor_agent_send_to_multiple_roles_returns_map() {
         reply_payload: std::sync::Mutex::new(None),
     });
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -264,6 +265,7 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
         None,
         None,
         None,
+        None,
     );
 
     let steps = vec![
@@ -326,6 +328,212 @@ async fn executor_runs_fn_call_step_and_stores_result_in_context() {
     }
 }
 
+/// User-defined function: fn.call resolves to user_functions map, runs in child executor, returns fn.return value.
+#[tokio::test]
+async fn executor_fn_call_user_function_returns_value_in_context() {
+    let backend = Arc::new(MockBackend::new("ignored", "ignored"));
+    let ctx = StepContext::new();
+
+    let user_func = Arc::new(CompiledDefinition {
+        kind: DefinitionKind::Function,
+        name: "my_helper".to_string(),
+        body: CompiledBody::Function(CompiledFunctionBody {
+            description: None,
+            inputs: {
+                let mut m = IndexMap::new();
+                m.insert("x".to_string(), serde_yaml::Value::String("".to_string()));
+                m
+            },
+            outputs: IndexMap::new(),
+            steps: vec![step_node(
+                "return",
+                None,
+                Step::FnReturn(FnReturnStep {
+                    with: {
+                        let mut m = IndexMap::new();
+                        m.insert(
+                            "value".to_string(),
+                            serde_yaml::Value::String("{{ x }}-world".to_string()),
+                        );
+                        Some(m)
+                    },
+                }),
+            )],
+        }),
+    });
+    let mut user_functions = IndexMap::new();
+    user_functions.insert("my_helper".to_string(), user_func);
+
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        Some(user_functions),
+        None,
+        None,
+        None,
+        None,
+    );
+
+    let steps = vec![
+        step_node(
+            "call-helper",
+            Some("my_result"),
+            Step::FnCall(FnCallStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "fn".to_string(),
+                        serde_yaml::Value::String("my_helper".to_string()),
+                    );
+                    m.insert(
+                        "x".to_string(),
+                        serde_yaml::Value::String("hello".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ my_result }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => assert_eq!(v.as_string(), "hello-world"),
+        _ => panic!("expected Replied(hello-world), got {:?}", outcome),
+    }
+    let got = executor.ctx.get(&["my_result"]);
+    assert!(got.is_some());
+    assert_eq!(got.unwrap().as_string(), "hello-world");
+}
+
+/// Built-in and user function in the same plan; both succeed.
+#[tokio::test]
+async fn executor_fn_call_builtin_and_user_function_both_succeed() {
+    let backend = Arc::new(MockBackend::new("ignored", "ignored"));
+    let mut ctx = StepContext::new();
+    ctx.set("goal", ContextValue::String("test".to_string()));
+
+    let builtin_result = {
+        let mut m = IndexMap::new();
+        m.insert("agents".to_string(), ContextValue::String("[]".to_string()));
+        m.insert("plans".to_string(), ContextValue::String("[]".to_string()));
+        ContextValue::Map(m)
+    };
+    let fn_registry = Arc::new(MockFnRegistry {
+        result: builtin_result.clone(),
+    });
+
+    let user_func = Arc::new(CompiledDefinition {
+        kind: DefinitionKind::Function,
+        name: "add_one".to_string(),
+        body: CompiledBody::Function(CompiledFunctionBody {
+            description: None,
+            inputs: IndexMap::new(),
+            outputs: IndexMap::new(),
+            steps: vec![step_node(
+                "return",
+                None,
+                Step::FnReturn(FnReturnStep {
+                    with: {
+                        let mut m = IndexMap::new();
+                        m.insert(
+                            "value".to_string(),
+                            serde_yaml::Value::String("42".to_string()),
+                        );
+                        Some(m)
+                    },
+                }),
+            )],
+        }),
+    });
+    let mut user_functions = IndexMap::new();
+    user_functions.insert("add_one".to_string(), user_func);
+
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        Some(fn_registry),
+        Some(user_functions),
+        None,
+        None,
+        None,
+        None,
+    );
+
+    let steps = vec![
+        step_node(
+            "builtin",
+            Some("snapshot"),
+            Step::FnCall(FnCallStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "fn".to_string(),
+                        serde_yaml::Value::String("workspace.snapshot".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "user-fn",
+            Some("n"),
+            Step::FnCall(FnCallStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "fn".to_string(),
+                        serde_yaml::Value::String("add_one".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+        step_node(
+            "done",
+            None,
+            Step::AgentReply(AgentReplyStep {
+                with: {
+                    let mut m = IndexMap::new();
+                    m.insert(
+                        "payload".to_string(),
+                        serde_yaml::Value::String("{{ snapshot.agents }} {{ n }}".to_string()),
+                    );
+                    Some(m)
+                },
+            }),
+        ),
+    ];
+
+    let outcome = executor
+        .run(&steps, None, None)
+        .await
+        .expect("run should succeed");
+    match &outcome {
+        ExecutorOutcome::Replied(v) => {
+            assert_eq!(v.as_string(), "[] 42");
+        }
+        _ => panic!("expected Replied, got {:?}", outcome),
+    }
+}
+
 /// Mock LLM runner that returns a fixed response map for plan-level llm.complete steps.
 /// Optionally records the last options passed for tests.
 struct MockLlmRunner {
@@ -378,7 +586,8 @@ async fn executor_runs_prompt_merge_llm_complete_reply_sequence() {
         response_payload: "mock completion".to_string(),
         last_options: std::sync::Mutex::new(None),
     });
-    let mut executor = StepExecutor::new(ctx, backend, None, Some(llm_runner), None, None, None);
+    let mut executor =
+        StepExecutor::new(ctx, backend, None, None, Some(llm_runner), None, None, None);
 
     let steps = vec![
         step_node(
@@ -460,7 +669,7 @@ async fn executor_llm_complete_forwards_provider_and_model_options() {
         last_options: std::sync::Mutex::new(None),
     });
     let runner: Arc<dyn LlmRunner> = mock.clone();
-    let mut executor = StepExecutor::new(ctx, backend, None, Some(runner), None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend, None, None, Some(runner), None, None, None);
 
     let steps = vec![
         step_node(
@@ -523,8 +732,16 @@ async fn executor_script_run_puts_result_in_context() {
     ctx.set("x", ContextValue::Num(10.0));
     ctx.set("y", ContextValue::Num(2.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor =
-        StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        script_engine,
+        None,
+        None,
+    );
 
     let steps = vec![
         step_node(
@@ -587,6 +804,7 @@ async fn validator_script_rejects_payload_containing_unwrap() {
         ctx,
         backend.clone(),
         None,
+        None,
         Some(llm_runner),
         script_engine,
         None,
@@ -641,7 +859,7 @@ async fn validator_script_rejects_payload_containing_unwrap() {
 async fn executor_context_set_then_next_step_sees_value() {
     let backend = Arc::new(MockBackend::new("ignored", "ignored"));
     let ctx = StepContext::new();
-    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend.clone(), None, None, None, None, None, None);
 
     let steps = vec![
         step_node(
@@ -694,8 +912,16 @@ async fn executor_loop_with_break_completes() {
     let mut ctx = StepContext::new();
     ctx.set("counter", ContextValue::Num(0.0));
     let script_engine = Some(ScriptEngine::new());
-    let mut executor =
-        StepExecutor::new(ctx, backend.clone(), None, None, script_engine, None, None);
+    let mut executor = StepExecutor::new(
+        ctx,
+        backend.clone(),
+        None,
+        None,
+        None,
+        script_engine,
+        None,
+        None,
+    );
 
     let inner_steps = vec![
         step_node(
@@ -764,7 +990,7 @@ async fn executor_fn_return_returns_rendered_value() {
     let backend = Arc::new(MockBackend::new("", ""));
     let mut ctx = StepContext::new();
     ctx.set("x", ContextValue::String("returned_foo".to_string()));
-    let mut executor = StepExecutor::new(ctx, backend, None, None, None, None, None);
+    let mut executor = StepExecutor::new(ctx, backend, None, None, None, None, None, None);
     let steps = vec![step_node(
         "return",
         None,
@@ -819,6 +1045,7 @@ async fn executor_shell_exec_binds_stdout_stderr_exit_code() {
     let mut executor = StepExecutor::new(
         ctx,
         backend.clone(),
+        None,
         None,
         None,
         None,
@@ -898,6 +1125,7 @@ async fn executor_shell_exec_pipe_into_binds_stderr_to_context_var() {
     let mut executor = StepExecutor::new(
         ctx,
         backend.clone(),
+        None,
         None,
         None,
         None,
@@ -1027,6 +1255,7 @@ async fn executor_shell_exec_logs_command_and_result_to_observer() {
         None,
         None,
         None,
+        None,
         Some(shell_runner),
         None,
     );
@@ -1116,6 +1345,7 @@ async fn executor_mcp_call_binds_result() {
     let mut executor = StepExecutor::new(
         ctx,
         backend.clone(),
+        None,
         None,
         None,
         None,

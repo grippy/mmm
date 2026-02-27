@@ -21,6 +21,7 @@ fn empty_plan(name: &str, goal: &str) -> Arc<CompiledDefinition> {
             goal: Some(goal.to_string()),
             agents: vec![],
             agent_defs: IndexMap::new(),
+            functions: IndexMap::new(),
             steps: vec![],
         }),
     })

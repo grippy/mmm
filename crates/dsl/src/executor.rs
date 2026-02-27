@@ -8,12 +8,13 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 
 use crate::ast::{
-    AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, ContextSetStep,
-    FnCallStep, FnReturnStep, LlmCompleteStep, LoopStep, McpCallStep, PromptMergeStep,
-    ScriptRunStep, ShellExecStep, Step, StepNode, TemplateExpr, ValidatorRule,
+    AgentInterveneStep, AgentReceiveStep, AgentReplyStep, AgentSendStep, CompiledBody,
+    CompiledDefinition, ContextSetStep, DefinitionKind, FnCallStep, FnReturnStep, LlmCompleteStep,
+    LoopStep, McpCallStep, PromptMergeStep, ScriptRunStep, ShellExecStep, Step, StepNode,
+    TemplateExpr, ValidatorRule,
 };
 use crate::context::{ContextValue, StepContext};
-use crate::error::DslError;
+use crate::error::{DslError, InterventionChoice, InterventionRequest};
 use crate::script::ScriptEngine;
 
 /// Per-call options for llm.complete (provider, model, temperature, max_tokens).
@@ -87,22 +88,6 @@ pub trait ExecutorBackend: Send + Sync {
 
     /// Sends the plan reply (final result). Called by agent.reply step.
     fn reply(&self, payload: String);
-}
-
-/// Request for human intervention (agent.intervene or LLM intervention envelope).
-/// Runtime can map this to its own type for TUI/chat.
-#[derive(Debug, Clone)]
-pub struct InterventionRequest {
-    pub prompt: String,
-    pub kind: Option<String>,
-    pub choices: Vec<InterventionChoice>,
-}
-
-/// One choice in an intervention (key and display label).
-#[derive(Debug, Clone)]
-pub struct InterventionChoice {
-    pub key: String,
-    pub label: String,
 }
 
 /// Result of running a loop: either a value to bind, or a step outcome to propagate (Reply/Intervene).
@@ -212,6 +197,8 @@ pub struct StepExecutor {
     pub ctx: StepContext,
     backend: Arc<dyn ExecutorBackend>,
     fn_registry: Option<Arc<dyn FunctionRegistry>>,
+    /// User-defined functions from plan imports; fn.call resolves here first, then built-in registry.
+    user_functions: Option<IndexMap<String, Arc<CompiledDefinition>>>,
     llm_runner: Option<Arc<dyn LlmRunner>>,
     script_engine: Option<ScriptEngine>,
     shell_runner: Option<Arc<dyn ShellRunner>>,
@@ -220,15 +207,18 @@ pub struct StepExecutor {
 
 impl StepExecutor {
     /// Creates an executor with the given context and backend.
-    /// If `fn_registry` is provided, fn.call steps will invoke it; otherwise they error.
+    /// If `fn_registry` is provided, fn.call steps will invoke built-ins; otherwise they error when not a user function.
+    /// If `user_functions` is provided, fn.call resolves names there first (user-defined functions from plan imports).
     /// If `llm_runner` is provided, llm.complete steps will invoke it; otherwise they error.
     /// If `script_engine` is provided, script.run and validator script rules will use it.
     /// If `shell_runner` is provided, shell.exec steps will invoke it; otherwise they error.
     /// If `mcp_registry` is provided, mcp.call steps will invoke it; otherwise they error.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         ctx: StepContext,
         backend: Arc<dyn ExecutorBackend>,
         fn_registry: Option<Arc<dyn FunctionRegistry>>,
+        user_functions: Option<IndexMap<String, Arc<CompiledDefinition>>>,
         llm_runner: Option<Arc<dyn LlmRunner>>,
         script_engine: Option<ScriptEngine>,
         shell_runner: Option<Arc<dyn ShellRunner>>,
@@ -238,6 +228,7 @@ impl StepExecutor {
             ctx,
             backend,
             fn_registry,
+            user_functions,
             llm_runner,
             script_engine,
             shell_runner,
@@ -502,15 +493,62 @@ impl StepExecutor {
     }
 
     async fn exec_fn_call(&self, step: &FnCallStep) -> Result<ContextValue, DslError> {
-        let registry = self.fn_registry.as_ref().ok_or_else(|| {
-            DslError::Executor("fn.call requires a function registry".to_string())
-        })?;
         let empty: IndexMap<String, serde_yaml::Value> = IndexMap::new();
         let with = step.with.as_ref().unwrap_or(&empty);
         let name = render_with_key(&self.ctx, with, "fn")?.ok_or_else(|| {
             DslError::Executor("fn.call step must specify 'fn' in with".to_string())
         })?;
         let args = render_with_to_args(&self.ctx, with)?;
+
+        // User-defined function: run in child executor with isolated context.
+        if let Some(ref uf) = self.user_functions
+            && let Some(compiled) = uf.get(&name)
+        {
+            if compiled.kind != DefinitionKind::Function {
+                return Err(DslError::Executor(format!(
+                    "fn.call target '{}' is not a function",
+                    name
+                )));
+            }
+            let fb = match &compiled.body {
+                CompiledBody::Function(b) => b,
+                _ => {
+                    return Err(DslError::Executor(format!(
+                        "fn.call target '{}' has invalid body",
+                        name
+                    )));
+                }
+            };
+            let child_ctx = self.ctx.child_scope(args);
+            let steps = fb.steps.clone();
+            let mut child = StepExecutor::new(
+                child_ctx,
+                self.backend.clone(),
+                self.fn_registry.clone(),
+                self.user_functions.clone(),
+                self.llm_runner.clone(),
+                self.script_engine.clone(),
+                self.shell_runner.clone(),
+                self.mcp_registry.clone(),
+            );
+            let outcome = Box::pin(async move { child.run(&steps, None, None).await }).await?;
+            return match outcome {
+                ExecutorOutcome::Replied(v) => Ok(v),
+                ExecutorOutcome::Failed(e) => Err(DslError::FunctionCall {
+                    name: name.clone(),
+                    message: format!("function did not return (missing fn.return): {}", e),
+                }),
+                ExecutorOutcome::Intervened(req) => Err(DslError::Intervention(req)),
+                ExecutorOutcome::Aborted(reason) => {
+                    Err(DslError::Executor(format!("function aborted: {}", reason)))
+                }
+            };
+        }
+
+        // Built-in: use registry.
+        let registry = self.fn_registry.as_ref().ok_or_else(|| {
+            DslError::Executor("fn.call requires a function registry or user function".to_string())
+        })?;
         registry.call(&name, args).await.map_err(|e| match &e {
             DslError::UnknownFunction(_) => e,
             _ => DslError::FunctionCall {

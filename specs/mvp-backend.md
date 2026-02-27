@@ -432,7 +432,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section T: User-defined functions and fn.call
 
-**Status:** (new)
+**Status: DONE**
 
 **Goal:** Allow **user-defined functions** (from `.functions/*.yaml` and `lib/functions.yaml`) to be **called** via `fn.call`. The registry resolves both built-ins and compiled user definitions; for user functions, run the function's steps in a child executor with isolated context and return on `fn.return`.
 
@@ -528,5 +528,5 @@ Backend work that remains after the sectioned build (S through U) is complete. R
 | Q | DONE | Agent pools + send-to-multiple + two-agent variant | runtime, dsl, mmm | Pool dispatch; two-agent-pool run |
 | R | DONE | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
 | S | DONE | DSL feature complete: shell exec pipes, fn.return (explicit); skip filters | dsl, runtime, tools-shell | fn.return in function; shell pipe into/to |
-| T | (new) | User-defined functions: load, resolve, fn.call runs user functions | dsl, runtime, workspace | fn.call to .functions/ definition |
+| T | DONE | User-defined functions: load, resolve, fn.call runs user functions | dsl, runtime, workspace | fn.call to .functions/ definition |
 | U | (new) | Agent factory readiness; first agent flows; verification | all | Factory-style plan runs from CLI |

@@ -12,11 +12,11 @@ pub mod script;
 
 pub use ast::*;
 pub use context::{ContextValue, StepContext};
-pub use error::DslError;
+pub use error::{DslError, InterventionChoice, InterventionRequest};
 pub use executor::{
-    ExecutorBackend, ExecutorOutcome, FunctionRegistry, InterventionChoice, InterventionRequest,
-    LlmCompleteOptions, LlmRunner, McpCallRegistry, ShellRunner, StepExecutor, StepLogDetails,
-    StepObserver, StepOutcome, StepState, build_dag,
+    ExecutorBackend, ExecutorOutcome, FunctionRegistry, LlmCompleteOptions, LlmRunner,
+    McpCallRegistry, ShellRunner, StepExecutor, StepLogDetails, StepObserver, StepOutcome,
+    StepState, build_dag,
 };
 pub use loader::{FileLoader, Loader};
 pub use parser::{parse_file, parse_steps_from_value, parse_str};

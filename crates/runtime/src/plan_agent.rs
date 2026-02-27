@@ -244,10 +244,12 @@ async fn run_compiled_plan(
         content_root.map(std::path::PathBuf::from),
     ));
     let mcp_registry: std::sync::Arc<dyn McpCallRegistry> = std::sync::Arc::new(StubMcpRegistry);
+    let user_functions = body.functions.clone();
     let mut executor = StepExecutor::new(
         ctx,
         backend,
         fn_registry,
+        Some(user_functions),
         llm_runner,
         script_engine,
         Some(shell_runner),

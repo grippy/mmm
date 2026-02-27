@@ -115,6 +115,25 @@ impl ShellRunner for PlanShellRunner {
                 stderr_len = stderr.len(),
                 "shell.exec finished"
             );
+            const MAX_LOG_LEN: usize = 2000;
+            let trim_stdout = stdout.trim_end();
+            if !trim_stdout.is_empty() {
+                let s = if trim_stdout.len() > MAX_LOG_LEN {
+                    format!("{}...", &trim_stdout[..MAX_LOG_LEN])
+                } else {
+                    trim_stdout.to_string()
+                };
+                tracing::info!(stdout = %s, "shell.exec stdout");
+            }
+            let trim_stderr = stderr.trim_end();
+            if !trim_stderr.is_empty() {
+                let s = if trim_stderr.len() > MAX_LOG_LEN {
+                    format!("{}...", &trim_stderr[..MAX_LOG_LEN])
+                } else {
+                    trim_stderr.to_string()
+                };
+                tracing::warn!(stderr = %s, "shell.exec stderr");
+            }
         } else {
             tracing::warn!(command = %command, "shell.exec failed");
         }

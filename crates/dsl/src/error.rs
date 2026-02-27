@@ -2,6 +2,21 @@
 
 use std::path::PathBuf;
 
+/// Request for human intervention (agent.intervene or LLM intervention envelope).
+#[derive(Debug, Clone)]
+pub struct InterventionRequest {
+    pub prompt: String,
+    pub kind: Option<String>,
+    pub choices: Vec<InterventionChoice>,
+}
+
+/// Choice offered in an intervention request.
+#[derive(Debug, Clone)]
+pub struct InterventionChoice {
+    pub key: String,
+    pub label: String,
+}
+
 /// Errors produced during parse or resolve.
 #[derive(Debug, thiserror::Error)]
 pub enum DslError {
@@ -38,6 +53,9 @@ pub enum DslError {
 
     #[error("Script error: {0}")]
     Script(String),
+
+    #[error("Intervention requested")]
+    Intervention(InterventionRequest),
 }
 
 impl From<serde_yaml::Error> for DslError {

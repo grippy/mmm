@@ -111,7 +111,7 @@ pub fn list_plans(config: &Config) -> Result<Vec<String>, ListPlansError> {
 /// Runs a plan to completion: resolve path, load, build spawner, start, wait for result.
 pub async fn run_plan(config: &Config, target: Option<&str>) -> Result<PlanResult, RunError> {
     let (path, content_root) = ws_resolve_plan_path(&config.cwd, target)?;
-    let compiled = load_plan(&path).map_err(RunError::Load)?;
+    let compiled = load_plan(&path, content_root.as_deref()).map_err(RunError::Load)?;
     let content_root_for_spawner = content_root.clone();
     let agent_spawner = Arc::new(move |spec: AgentSpawnSpec| {
         let built = build_tools(
@@ -227,23 +227,25 @@ pub async fn run_orchestrator_loop(
             let instance_id = plan.instance_id.clone();
             match ws_resolve_plan_path(&config.cwd, Some(&plan_name)) {
                 Err(_) => continue,
-                Ok((path, _content_root_resolved)) => match load_plan(&path) {
-                    Err(_) => continue,
-                    Ok(compiled) => {
-                        let (id, handle) = plan_manager.start_plan_with_instance(
-                            compiled,
-                            instance_id.clone(),
-                            Some(content_root.clone()),
-                        );
-                        if handle.send_cmd(PlanCmd::Start).await.is_ok() {
-                            if let Some(ref store_inner) = state_store {
-                                let _ =
-                                    store_inner.set_state_by_instance(&id, PlanState::Recovering);
+                Ok((path, content_root_resolved)) => {
+                    match load_plan(&path, content_root_resolved.as_deref()) {
+                        Err(_) => continue,
+                        Ok(compiled) => {
+                            let (id, handle) = plan_manager.start_plan_with_instance(
+                                compiled,
+                                instance_id.clone(),
+                                Some(content_root.clone()),
+                            );
+                            if handle.send_cmd(PlanCmd::Start).await.is_ok() {
+                                if let Some(ref store_inner) = state_store {
+                                    let _ = store_inner
+                                        .set_state_by_instance(&id, PlanState::Recovering);
+                                }
+                                running.lock().await.insert(id, (plan_name, Instant::now()));
                             }
-                            running.lock().await.insert(id, (plan_name, Instant::now()));
                         }
                     }
-                },
+                }
             }
         }
     }
@@ -259,7 +261,7 @@ pub async fn run_orchestrator_loop(
                             Err(e) => {
                                 let _ = result_tx.send(OrchestratorResponse::Error(e.to_string())).await;
                             }
-                            Ok((path, content_root)) => match load_plan(&path) {
+                            Ok((path, content_root)) => match load_plan(&path, content_root.as_deref()) {
                                 Err(e) => {
                                     let _ = result_tx.send(OrchestratorResponse::Error(e)).await;
                                 }
@@ -354,7 +356,7 @@ pub async fn run_orchestrator_loop(
                         Err(_) => {}
                         Ok((path, content_root_resolved)) => {
                             let cr = content_root_resolved.or_else(|| config.content_root.clone());
-                            if let Ok(compiled) = load_plan(&path) {
+                            if let Ok(compiled) = load_plan(&path, cr.as_deref()) {
                                 let (id, handle) = plan_manager
                                     .start_plan_with_instance(compiled, instance_id.clone(), cr);
                                 if handle.send_cmd(PlanCmd::Start).await.is_ok() {
@@ -372,9 +374,11 @@ pub async fn run_orchestrator_loop(
     }
 }
 
-fn load_plan(path: &Path) -> Result<Arc<CompiledDefinition>, String> {
+fn load_plan(path: &Path, content_root: Option<&Path>) -> Result<Arc<CompiledDefinition>, String> {
     let raw = parse_file(path).map_err(|e| format!("parse error: {:?}", e))?;
-    let base = path.parent().unwrap_or(path);
+    let base = content_root
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| path.parent().unwrap_or(path).to_path_buf());
     let loader = FileLoader::new(base);
     let compiled = resolve(raw, &loader).map_err(|errs| {
         format!(

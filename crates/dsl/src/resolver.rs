@@ -383,6 +383,7 @@ fn compile_definition(
                 goal: p.goal.clone(),
                 agents: agents.clone(),
                 agent_defs,
+                functions: table.functions.clone(),
                 steps,
             })
         }

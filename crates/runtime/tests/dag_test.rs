@@ -70,6 +70,7 @@ async fn task_state_transitions_delegated_running_completed() {
                 pool: None,
             }],
             agent_defs,
+            functions: IndexMap::new(),
             steps: vec![],
         }),
     });

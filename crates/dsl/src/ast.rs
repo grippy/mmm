@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 
 // ----------------------------------------------------------------------------
 // Top-level definitions
@@ -117,6 +118,8 @@ pub struct CompiledPlanBody {
     pub agents: Vec<AgentRef>,
     /// Resolved agent definitions keyed by role name (from AgentRef.name). Stub body when not imported.
     pub agent_defs: IndexMap<String, CompiledAgentBody>,
+    /// Resolved function definitions from plan imports (for fn.call at run time).
+    pub functions: IndexMap<String, Arc<CompiledDefinition>>,
     pub steps: Vec<StepNode>,
 }
 
