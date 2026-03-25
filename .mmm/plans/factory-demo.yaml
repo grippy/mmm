@@ -1,0 +1,94 @@
+# Factory-style plan: stub input -> snapshot -> prompt -> LLM -> validate -> resolve -> write -> reply.
+# Runs without agents or TUI; use context.set to stub the user request (Section U).
+name: factory-demo
+goal: "Generate and validate a minimal agent/plan definition, write to workspace; backend readiness for Agent Factory."
+agents: []
+imports:
+  - from: .functions/console_log.yaml
+    as: console_log
+steps:
+  - name: stub-input
+    run: context.set
+    with:
+      user_request: | 
+        Create a minimal agent YAML with name: test-agent and role: test
+        The agent should be able to be able to generate a test script for testing code changes to files
+        For the list of given files ask the llm how best to test them.
+        You should get back a script and create which tests the changes a temp directory and bash script
+        Execute the script and report back the results
+        If the script fails to run, ask the LLM why, fix the script and try executing it again
+        If the script executes and fails assertions then stop and report an error        
+  - name: load-context
+    run: fn.call
+    with:
+      fn: workspace.snapshot
+    output: workspace_context
+
+  - name: init-resolution-error
+    run: context.set
+    with:
+      last_resolution_error: ""
+
+  - name: resolution-loop
+    loop:
+      max: 5
+      break_if: "{{ resolved.errors_empty }}"
+      steps:
+        - name: build-prompt
+          run: prompt.merge
+          with:
+            system: |
+              You are an expert at writing agent definitions in the MMM DSL.
+              Produce a single valid YAML definition. Output only the YAML, nothing else.
+            user: |
+              Request: {{ user_request }}
+
+              Workspace context (agents, plans, dsl_reference):
+              {{ workspace_context }}
+
+              Previous attempt errors (if any):
+              {{ last_resolution_error }}
+          output: merged_prompt
+
+        - name: generate-definition
+          run: llm.complete
+          with:
+            prompt: "{{ merged_prompt }}"
+          validate:
+            - rule: payload_matches
+              pattern: "^name:"
+              desc: "Output must be a YAML definition starting with name:"
+          output: llm_response
+
+        - name: validate-definition
+          run: fn.call
+          with:
+            fn: dsl.resolve
+            source: "{{ llm_response.payload }}"
+          output: resolved
+
+        - name: set-resolution-error
+          run: context.set
+          with:
+            last_resolution_error: "{{ resolved.first_error }}"
+
+  - name: write-file
+    if: "{{ resolved.errors_empty }}"
+    run: fn.call
+    with:
+      fn: workspace.write
+      path: "{{ resolved.suggested_path }}"
+      content: "{{ llm_response.payload }}"
+    output: write_result
+
+  - name: confirm
+    if: "{{ resolved.errors_empty }}"
+    run: agent.reply
+    with:
+      payload: "Created {{ resolved.kind }} '{{ resolved.name }}' at {{ write_result.path }}"
+
+  - name: resolution-failed
+    if: "{{ last_resolution_error }}"
+    run: agent.reply
+    with:
+      payload: "DSL resolution failed after max attempts: {{ resolved.first_error }}"

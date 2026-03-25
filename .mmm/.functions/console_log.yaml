@@ -1,0 +1,15 @@
+# User-defined function: logs a message to console via shell.exec and returns it.
+name: console_log
+description: "Emit a log line to console and return the message"
+inputs:
+  message: {}
+steps:
+  - name: log-to-console
+    run: shell.exec
+    with:
+      command: "echo FUNCTION_LOG: {{ message }}"
+    output: _out
+  - name: return-message
+    run: fn.return
+    with:
+      value: "{{ message }}"

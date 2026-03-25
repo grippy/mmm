@@ -1,0 +1,23 @@
+# Plan that imports and calls the console_log user function.
+name: console-log
+goal: "Call console_log function (logs to console) and reply with its return value"
+agents: []
+imports:
+  - from: .functions/console_log.yaml
+    as: console_log
+steps:
+  - name: call-fn
+    run: fn.call
+    with:
+      fn: console_log
+      message: "Hello from plan"
+    output: logged_message
+  - name: run-shell
+    run: shell.exec
+    with:
+      command: "echo Plan received: {{ logged_message }}"
+    output: shell_result
+  - name: done
+    run: agent.reply
+    with:
+      payload: "{{ logged_message }}"
