@@ -965,6 +965,7 @@ dependencies = [
  "serde_yaml",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

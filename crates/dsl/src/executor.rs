@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -330,6 +331,7 @@ impl StepExecutor {
                     );
                 }
 
+                tracing::debug!(step_id = %step_id, "step started");
                 match self.run_step(step).await {
                     Ok((outcome, log_details)) => {
                         let payload = log_details.as_ref().and_then(|d| d.payload.as_deref());
@@ -444,6 +446,13 @@ impl StepExecutor {
 
         if let Some(ref out) = node.output {
             self.ctx.set(out, value.clone());
+        }
+
+        if tracing::enabled!(tracing::Level::DEBUG)
+            && let Some(ref out) = node.output
+            && let Some(summary) = context_value_summary_for_log(out, &value)
+        {
+            tracing::debug!(step_output = %out, summary = %summary, "step output");
         }
 
         Ok((
@@ -589,9 +598,52 @@ impl StepExecutor {
         let prompt = render_with_key(&self.ctx, with, "prompt")?.unwrap_or_else(String::new);
         let system = render_with_key(&self.ctx, with, "system").ok().flatten();
         let options = StepExecutor::llm_options_from_with(&self.ctx, with)?;
+
+        // Log LLM input (prompt/system) with bounded previews so workspace.snapshot usage is visible.
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let prompt_len = prompt.len();
+            let prompt_preview: String = prompt.chars().take(1000).collect();
+            tracing::debug!(
+                prompt_len,
+                prompt_preview = %prompt_preview,
+                "llm.complete input"
+            );
+            if let Some(ref s) = system {
+                let system_len = s.len();
+                let system_preview: String = s.chars().take(500).collect();
+                tracing::debug!(
+                    system_len,
+                    system_preview = %system_preview,
+                    "llm.complete system"
+                );
+            }
+        }
+
+        let start = Instant::now();
         let response = runner
             .complete(system.as_deref(), &prompt, options.as_ref())
             .await?;
+        let elapsed = start.elapsed();
+
+        // Log LLM timing and a short payload preview when we have the response.
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let (payload_len, payload_preview) = match &response {
+                ContextValue::Map(m) => {
+                    let payload = m.get("payload").map(|v| v.as_string()).unwrap_or_default();
+                    let len = payload.len();
+                    let preview: String = payload.chars().take(200).collect();
+                    (len, preview)
+                }
+                _ => (0, String::new()),
+            };
+            tracing::debug!(
+                duration_ms = elapsed.as_millis() as u64,
+                payload_len,
+                payload_preview = %payload_preview,
+                "llm.complete output"
+            );
+        }
+
         if let Some(ref rules) = step.validate {
             validate_llm_response(rules, &response, self.script_engine.as_ref())?;
         }
@@ -933,6 +985,58 @@ fn validate_llm_response(
         }
     }
     Ok(())
+}
+
+/// One-line summary of a context value for debug logging (e.g. resolved.suggested_path and errors).
+fn context_value_summary_for_log(out: &str, v: &ContextValue) -> Option<String> {
+    let m = match v {
+        ContextValue::Map(map) => map,
+        _ => return None,
+    };
+    match out {
+        "resolved" => {
+            let path = m
+                .get("suggested_path")
+                .map(|x| x.as_string())
+                .unwrap_or_default();
+            let errors = match m.get("errors") {
+                Some(ContextValue::List(list)) => {
+                    list.iter().map(|e| e.as_string()).collect::<Vec<_>>()
+                }
+                _ => vec![],
+            };
+            let err_preview = if errors.is_empty() {
+                "".to_string()
+            } else {
+                let first = errors[0].chars().take(200).collect::<String>();
+                format!(" first_error={:?}", first)
+            };
+            Some(format!(
+                "suggested_path={:?} errors_len={}{}",
+                path,
+                errors.len(),
+                err_preview
+            ))
+        }
+        "llm_response" => {
+            let payload = m.get("payload").map(|x| x.as_string()).unwrap_or_default();
+            let len = payload.len();
+            let preview = if len > 120 {
+                format!("{}... ({} chars)", &payload[..120], len)
+            } else {
+                payload
+            };
+            Some(format!("payload_len={} preview={:?}", len, preview))
+        }
+        "write_result" => {
+            let path = m.get("path").map(|x| x.as_string()).unwrap_or_default();
+            Some(format!("path={:?}", path))
+        }
+        _ => {
+            let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+            Some(format!("keys=[{}]", keys.join(", ")))
+        }
+    }
 }
 
 /// Returns the agent role for observer logging: AgentSend -> first "to", AgentReceive -> "from", AgentReply -> None, FnCall -> "fn", PromptMerge/LlmComplete -> None.

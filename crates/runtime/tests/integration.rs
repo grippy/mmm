@@ -3,8 +3,8 @@
 
 use indexmap::IndexMap;
 use mmm_dsl::{
-    CompiledBody, CompiledDefinition, CompiledPlanBody, DefinitionKind, FileLoader, parse_str,
-    resolve,
+    CompiledBody, CompiledDefinition, CompiledPlanBody, ContextValue, DefinitionKind, FileLoader,
+    LlmRunner, parse_str, resolve,
 };
 use mmm_runtime::{
     InstanceId, Orchestrator, PlanCmd, PlanId, PlanManager, PlanStatus, plan_log_dir,
@@ -12,6 +12,30 @@ use mmm_runtime::{
 use std::path::Path;
 use std::sync::Arc;
 use tokio::time::{Duration, timeout};
+
+/// Mock LLM that returns a minimal valid agent YAML for Section U factory-style plan tests.
+struct MockFactoryLlm;
+#[async_trait::async_trait]
+impl LlmRunner for MockFactoryLlm {
+    async fn complete(
+        &self,
+        _system: Option<&str>,
+        _user: &str,
+        _options: Option<&mmm_dsl::LlmCompleteOptions>,
+    ) -> Result<ContextValue, mmm_dsl::DslError> {
+        let yaml = "name: test-agent\nrole: test\n";
+        let mut m = IndexMap::new();
+        m.insert(
+            "type".to_string(),
+            ContextValue::String("result".to_string()),
+        );
+        m.insert(
+            "payload".to_string(),
+            ContextValue::String(yaml.to_string()),
+        );
+        Ok(ContextValue::Map(m))
+    }
+}
 
 fn empty_plan(name: &str, goal: &str) -> Arc<CompiledDefinition> {
     Arc::new(CompiledDefinition {
@@ -322,4 +346,90 @@ steps:
         .expect("plan should complete");
     assert_eq!(result.status, PlanStatus::Completed);
     assert_eq!(result.instance_id, instance_id);
+}
+
+/// Section U: Factory-style plan (context.set -> snapshot -> prompt.merge -> llm.complete -> dsl.resolve -> workspace.write -> agent.reply) completes; mock LLM returns valid agent YAML; file is written.
+#[tokio::test]
+async fn factory_style_plan_completes_and_writes_file() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path();
+    mmm_workspace::init_workspace(root, false).expect("init");
+    let content_root = root.join(".mmm");
+
+    const FACTORY_PLAN: &str = r#"
+name: factory-demo-test
+goal: "Factory pipeline with stub input"
+agents: []
+steps:
+  - name: stub-input
+    run: context.set
+    with:
+      user_request: "Create a minimal agent YAML with name: test-agent and role: test."
+  - name: load-context
+    run: fn.call
+    with:
+      fn: workspace.snapshot
+    output: workspace_context
+  - name: build-prompt
+    run: prompt.merge
+    with:
+      system: "You produce valid YAML. Output only YAML."
+      user: "Request: {{ user_request }}\n\nContext: {{ workspace_context }}"
+    output: merged_prompt
+  - name: generate-definition
+    run: llm.complete
+    with:
+      prompt: "{{ merged_prompt }}"
+    validate:
+      - rule: payload_matches
+        pattern: "^name:"
+        desc: "Output must start with name:"
+    output: llm_response
+    on_failure:
+      retry:
+        max: 2
+        inject: "Error: {{ error.message }}"
+  - name: validate-definition
+    run: fn.call
+    with:
+      fn: dsl.resolve
+      source: "{{ llm_response.payload }}"
+    output: resolved
+  - name: write-file
+    run: fn.call
+    with:
+      fn: workspace.write
+      path: "{{ resolved.suggested_path }}"
+      content: "{{ llm_response.payload }}"
+    output: write_result
+  - name: confirm
+    run: agent.reply
+    with:
+      payload: "Created {{ resolved.kind }} '{{ resolved.name }}' at {{ write_result.path }}"
+"#;
+
+    let raw = parse_str(FACTORY_PLAN, None).expect("parse");
+    let loader = FileLoader::new(content_root.clone());
+    let compiled = resolve(raw, &loader).expect("resolve");
+    assert_eq!(compiled.name, "factory-demo-test");
+
+    let llm_runner: Arc<dyn LlmRunner> = Arc::new(MockFactoryLlm);
+    let mut pm = PlanManager::new().with_llm_runner(Some(llm_runner));
+    let (instance_id, handle) = pm.start_plan(Arc::new(compiled), Some(content_root.clone()));
+    handle.send_cmd(PlanCmd::Start).await.unwrap();
+    let result = timeout(Duration::from_secs(15), pm.join_next())
+        .await
+        .expect("timeout")
+        .expect("plan should complete");
+    assert_eq!(result.status, PlanStatus::Completed);
+    assert_eq!(result.instance_id, instance_id);
+
+    let written_path = content_root.join("agents/test-agent.yaml");
+    assert!(
+        written_path.is_file(),
+        "agents/test-agent.yaml should exist under content_root"
+    );
+    let content = std::fs::read_to_string(&written_path).expect("read written file");
+    assert!(content.contains("name: test-agent"));
+    assert!(content.contains("role: test"));
 }

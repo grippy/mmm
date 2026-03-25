@@ -26,6 +26,42 @@ impl BuiltinRegistry {
     }
 }
 
+/// Strips a leading ```yaml / ```yml / ``` markdown fence (and trailing ``` line)
+/// from an LLM response so dsl.resolve sees raw YAML instead of fenced markdown.
+fn strip_markdown_fence(src: &str) -> String {
+    let s = src.trim_start();
+    if !s.starts_with("```") {
+        return s.to_string();
+    }
+
+    // Strip leading fence with optional language tag.
+    let rest = if let Some(r) = s.strip_prefix("```yaml")
+        .or_else(|| s.strip_prefix("```yml"))
+        .or_else(|| s.strip_prefix("```"))
+    {
+        // Consume one optional newline after the fence.
+        if let Some(r2) = r.strip_prefix("\r\n") {
+            r2
+        } else if let Some(r2) = r.strip_prefix('\n') {
+            r2
+        } else {
+            r
+        }
+    } else {
+        s
+    };
+
+    // Drop a trailing ``` line if present.
+    let mut lines: Vec<&str> = rest.lines().collect();
+    if let Some(last) = lines.last() {
+        if last.trim() == "```" {
+            lines.pop();
+        }
+    }
+
+    lines.join("\n").trim_end().to_string()
+}
+
 #[async_trait]
 impl FunctionRegistry for BuiltinRegistry {
     async fn call(
@@ -44,23 +80,49 @@ impl FunctionRegistry for BuiltinRegistry {
                 Ok(snapshot_to_context_value(snapshot))
             }
             "dsl.resolve" => {
-                let source = args
+                let raw_source = args
                     .get("source")
                     .map(|v| v.as_string())
                     .unwrap_or_default();
+                let source = strip_markdown_fence(&raw_source);
+                let source_len = source.len();
+                let source_preview = source.clone();
+                tracing::debug!(source_len, source_preview = %source_preview, "dsl.resolve input");
                 let outcome = mmm_dsl::resolve_yaml_string(
                     &source,
                     &mmm_dsl::FileLoader::new(&self.content_root),
                 );
+                tracing::debug!(
+                    suggested_path = %outcome.suggested_path,
+                    errors_len = outcome.errors.len(),
+                    "dsl.resolve outcome"
+                );
+                if !outcome.errors.is_empty() {
+                    let first = outcome.errors[0].chars().take(300).collect::<String>();
+                    tracing::debug!(first_error = %first, "dsl.resolve errors");
+                    tracing::info!(
+                        suggested_path = %outcome.suggested_path,
+                        first_error = %outcome.errors[0],
+                        "dsl.resolve failed"
+                    );
+                }
                 Ok(resolve_outcome_to_context_value(outcome))
             }
             "workspace.write" => {
                 let path = args.get("path").map(|v| v.as_string()).unwrap_or_default();
+                let path = path.trim();
+                tracing::debug!(path = %path, "workspace.write");
+                if path.is_empty() {
+                    return Err(DslError::FunctionCall {
+                        name: name.to_string(),
+                        message: "workspace.write path cannot be empty (check dsl.resolve: suggested_path may be empty if resolution failed)".to_string(),
+                    });
+                }
                 let content = args
                     .get("content")
                     .map(|v| v.as_string())
                     .unwrap_or_default();
-                let written = mmm_workspace::write_content(&self.content_root, &path, &content)
+                let written = mmm_workspace::write_content(&self.content_root, path, &content)
                     .map_err(|e| DslError::FunctionCall {
                         name: name.to_string(),
                         message: e.to_string(),
@@ -118,6 +180,20 @@ fn resolve_outcome_to_context_value(outcome: mmm_dsl::ResolveOutcome) -> Context
     m.insert(
         "suggested_path".to_string(),
         ContextValue::String(outcome.suggested_path),
+    );
+    let first_error = outcome
+        .errors
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    m.insert(
+        "first_error".to_string(),
+        ContextValue::String(first_error),
+    );
+    let errors_empty = outcome.errors.is_empty();
+    m.insert(
+        "errors_empty".to_string(),
+        ContextValue::Bool(errors_empty),
     );
     let errors: Vec<ContextValue> = outcome
         .errors

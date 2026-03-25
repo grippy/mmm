@@ -337,7 +337,7 @@ fn compile_definition(
     _errors: &mut Vec<DslError>,
 ) -> Result<CompiledDefinition, Vec<DslError>> {
     let steps = match expanded_steps {
-        Some(s) => s,
+        Some(s) => s.iter().map(compile_step_node).collect(),
         None => match &raw.body {
             DefinitionBody::Plan(p) => p
                 .steps

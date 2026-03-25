@@ -462,7 +462,7 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 ## Section U: Agent factory readiness and first agent flows
 
-**Status:** (new)
+**Status: DONE**
 
 **Goal:** Confirm **what's missing** before starting work on the Agent Factory and first agent flows; implement any small gaps and add a short verification or checklist so the factory plan from [architecture.md](architecture.md) can run end-to-end.
 
@@ -472,11 +472,11 @@ The following sections (O–R) extend the backend with durability, multi-LLM con
 
 - **Readiness checklist (document in this section)**
   - **Done by S–T:** (1) DSL has explicit `fn.return` and shell exec pipes (capture, and optionally `to` agent). (2) User-defined functions are callable via `fn.call` (registry includes user functions; child executor runs steps and returns on `fn.return`). (3) Factory steps already supported: `fn.call` (workspace.snapshot, dsl.resolve, workspace.write), prompt.merge, llm.complete, validate, agent.reply.
-  - **Still deferred (call out explicitly):** Human intervention flow (agent returns intervention envelope → chat/TUI → user responds → resume); full MCP integration; TUI/frontend. So "first agent flows" means: run the **factory plan** from the CLI (e.g. `mmm run factory-plan`) with a minimal description and have it generate and validate a definition and write to workspace; no TUI yet.
+  - **Still deferred (call out explicitly):** Human intervention flow (agent returns intervention envelope → chat/TUI → user responds → resume); full MCP integration; TUI/frontend. So "first agent flows" here means: run the **factory plan** from the CLI (e.g. `mmm run factory-plan`) with a minimal description and have it generate and validate a definition and write to workspace; no TUI yet.
 
 - **Verification**
   - Add or update a **factory-style plan** (e.g. in `.mmm/plans/` or fixtures) that: receives input (e.g. agent.receive from chat or a stub), loads context (fn.call workspace.snapshot), merges prompt, calls LLM, validates, calls dsl.resolve, optionally workspace.write, agent.reply. Optionally add a minimal "first agent" plan that uses a user-defined function (e.g. a small helper) to show functions and pipes in use.
-  - Document in this section: "After S and T, we can start implementing the Agent Factory agent definition and wiring it into the orchestrator; Section U verifies the backend is ready."
+  - After S and T, we can start implementing the Agent Factory agent definition and wiring it into the orchestrator; Section U verifies the backend is ready.
 
 - **Gaps to fix in U (if any)**
   - Any small integration gaps discovered when running the factory-style plan (e.g. suggested_path format, workspace.write path resolution, or snapshot shape expected by the factory). Fix only what's necessary to run the factory plan from architecture.
@@ -529,4 +529,4 @@ Backend work that remains after the sectioned build (S through U) is complete. R
 | R | DONE | shell.exec, mcp.call (and small DSL gaps) | dsl, runtime, tools-shell, (mcp) | shell.exec and mcp.call steps run |
 | S | DONE | DSL feature complete: shell exec pipes, fn.return (explicit); skip filters | dsl, runtime, tools-shell | fn.return in function; shell pipe into/to |
 | T | DONE | User-defined functions: load, resolve, fn.call runs user functions | dsl, runtime, workspace | fn.call to .functions/ definition |
-| U | (new) | Agent factory readiness; first agent flows; verification | all | Factory-style plan runs from CLI |
+| U | DONE | Agent factory readiness; first agent flows; verification | all | Factory-style plan runs from CLI |

@@ -245,7 +245,23 @@ pub fn write_content(
     path: impl AsRef<Path>,
     content: &str,
 ) -> Result<PathBuf, std::io::Error> {
-    let full = content_root.join(path.as_ref());
+    let path = path.as_ref();
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "workspace.write path cannot be empty (suggested_path may be empty if dsl.resolve failed)",
+        ));
+    }
+    let full = content_root.join(path);
+    if full.exists() && full.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "workspace.write target is a directory (path must be a file path): {}",
+                full.display()
+            ),
+        ));
+    }
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent)?;
     }
